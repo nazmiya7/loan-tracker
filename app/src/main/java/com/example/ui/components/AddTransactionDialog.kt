@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -167,6 +170,8 @@ fun AddTransactionDialog(
     val estimatedNewBalance = when (selectedType) {
         TransactionType.PAYMENT -> max(0.0, currentBalance - amount)
         TransactionType.INTEREST_CHARGED -> currentBalance + amount
+        TransactionType.BANK_TRANSFER -> currentBalance + amount
+        TransactionType.BANK_DEDUCTION -> max(0.0, currentBalance - amount)
         TransactionType.OPENING_BALANCE -> amount
         TransactionType.BALANCE_UPDATE -> amount
     }
@@ -215,12 +220,21 @@ fun AddTransactionDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Date input with interactive Calendar picker button
+                // Interactive Calendar Date Picker field (no manual date typing)
+                val dateInteractionSource = remember { MutableInteractionSource() }
+                androidx.compose.runtime.LaunchedEffect(dateInteractionSource) {
+                    dateInteractionSource.interactions.collect { interaction ->
+                        if (interaction is PressInteraction.Release) {
+                            showDatePicker = true
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = date,
-                    onValueChange = { date = it },
-                    label = { Text("Transaction Date") },
-                    placeholder = { Text("e.g. 15 Oct 2026") },
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Transaction Date (Tap to Pick)") },
+                    placeholder = { Text("Select from calendar") },
                     trailingIcon = {
                         IconButton(
                             onClick = { showDatePicker = true },
@@ -233,6 +247,7 @@ fun AddTransactionDialog(
                             )
                         }
                     },
+                    interactionSource = dateInteractionSource,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("input_tx_date"),
@@ -351,8 +366,8 @@ fun AddTransactionDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(
-                            TransactionType.PAYMENT to "Payment",
-                            TransactionType.INTEREST_CHARGED to "Interest"
+                            TransactionType.PAYMENT to "Payment (-)",
+                            TransactionType.INTEREST_CHARGED to "Interest (+)"
                         ).forEach { (type, label) ->
                             val isSelected = selectedType == type
                             FilterChip(
@@ -363,6 +378,35 @@ fun AddTransactionDialog(
                                         text = label,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                         fontSize = 12.sp
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                )
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            TransactionType.BANK_TRANSFER to "Bank Transfer (+)",
+                            TransactionType.BANK_DEDUCTION to "Bank Deduction (-)"
+                        ).forEach { (type, label) ->
+                            val isSelected = selectedType == type
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { selectedType = type },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        fontSize = 11.sp
                                     )
                                 },
                                 modifier = Modifier.weight(1f),

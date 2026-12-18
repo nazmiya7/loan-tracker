@@ -53,39 +53,39 @@ class ExampleRobolectricTest {
     fun verifyMonthRollForwardWhenSeptemberInterestIsLogged() {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val vm = com.example.ui.LoanViewModel(app)
-        val initialTxList = com.example.data.SampleData.initialTransactions
+        val preSepInterestList = com.example.data.SampleData.initialTransactions.take(8)
         val settings = com.example.data.LoanSettings()
 
-        // 1. Before Sep interest is logged: Active cycle must be September 2026 & October 2026
-        val (sepMonth, octMonth, initialInfo) = vm.calculateCyclePair(initialTxList, 7.35, settings, "AUTO")
+        // 1. Before Sep interest is logged (with SEP_OCT selected or pre-Oct state):
+        val (sepMonth, octMonth, initialInfo) = vm.calculateCyclePair(preSepInterestList, 7.6, settings, "SEP_OCT")
         assertEquals("September 2026", sepMonth.monthName)
         assertEquals(30, sepMonth.totalDays)
         assertEquals("October 2026", octMonth.monthName)
         assertEquals(31, octMonth.totalDays)
         org.junit.Assert.assertFalse(initialInfo.hasSepInterestLogged)
 
-        // 2. Now user logs September interest debit (e.g. 7,143 on 30 Sep)
-        val updatedListWithSepInterest = initialTxList + listOf(
+        // 2. Now user logs September interest debit (e.g. 6,930 on 30 Sep)
+        val updatedListWithSepInterest = preSepInterestList + listOf(
             com.example.data.LoanTransaction(
                 id = 9,
                 date = "30 Sep 2026",
                 type = com.example.data.TransactionType.INTEREST_CHARGED,
-                amount = 7143.0,
-                resultingBalance = 1061146.0,
+                amount = 6930.0,
+                resultingBalance = 1060933.0,
                 note = "September Month-End Interest charged"
             )
         )
 
-        // 3. After Sep interest is logged: Active cycle must immediately become October 2026 & November 2026!
-        val (thisMonthAfter, nextMonthAfter, afterInfo) = vm.calculateCyclePair(updatedListWithSepInterest, 7.35, settings, "AUTO")
+        // 3. After Sep interest is logged: Active cycle for OCT_NOV uses Sep closing balance
+        val (thisMonthAfter, nextMonthAfter, afterInfo) = vm.calculateCyclePair(updatedListWithSepInterest, 7.6, settings, "OCT_NOV")
         assertEquals("October 2026", thisMonthAfter.monthName)
         assertEquals(31, thisMonthAfter.totalDays)
-        assertEquals(1061146.0, thisMonthAfter.openingPrincipal, 0.01)
+        assertEquals(1060933.0, thisMonthAfter.openingPrincipal, 0.01)
 
         assertEquals("November 2026", nextMonthAfter.monthName)
         assertEquals(30, nextMonthAfter.totalDays)
         org.junit.Assert.assertTrue(afterInfo.hasSepInterestLogged)
-        assertEquals(7143.0, afterInfo.sepInterestAmount, 0.01)
+        assertEquals(6930.0, afterInfo.sepInterestAmount, 0.01)
     }
 
     @Test
@@ -202,30 +202,151 @@ class ExampleRobolectricTest {
     fun verifyNextMonthDynamicInterestCalculationAndCycleAdvance() {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val vm = com.example.ui.LoanViewModel(app)
+        val settings = com.example.data.LoanSettings()
+        val txList = com.example.data.SampleData.initialTransactions
 
-        // Initial cycle is SEP_OCT awaiting September interest
-        val initialCycle = vm.activeCycleInfo.value
-        org.junit.Assert.assertEquals("SEP_OCT", initialCycle.activeCycleKey)
-        org.junit.Assert.assertFalse(initialCycle.hasSepInterestLogged)
-        org.junit.Assert.assertTrue("Pending interest must be dynamic > 6000", vm.reminderStatusInfo.value.pendingInterestAmount > 6000.0)
-
-        // Log September interest
-        vm.logPreviousMonthInterest(monthLabel = "September")
-
-        // Cycle automatically advances to OCT_NOV
-        val advancedCycle = vm.activeCycleInfo.value
-        org.junit.Assert.assertEquals("OCT_NOV", advancedCycle.activeCycleKey)
-        org.junit.Assert.assertTrue(advancedCycle.hasSepInterestLogged)
-
-        // Verify October forecast has dynamic interest calculated with 10th EMI
-        val octForecast = vm.thisMonthForecast.value
+        // Verify October 2026 splits between 7.35% (1-14 Oct) and 7.6% (15-31 Oct)
+        val (octForecast, _, octInfo) = vm.calculateCyclePair(txList, settings.annualRatePercent, settings, "OCT_NOV")
         org.junit.Assert.assertTrue(octForecast.monthName.contains("October"))
-        org.junit.Assert.assertTrue("October interest should be between 6000 and 7000", octForecast.totalInterest in 6000.0..7000.0)
-        org.junit.Assert.assertTrue(octForecast.tenthDayPayoffIncluded)
+        org.junit.Assert.assertEquals(3, octForecast.segments.size)
+        org.junit.Assert.assertTrue("October interest should be ~6649", octForecast.totalInterest in 6640.0..6660.0)
+        org.junit.Assert.assertTrue(octInfo.hasSepInterestLogged)
 
-        // Verify November forecast is chained dynamically
-        val novForecast = vm.nextMonthForecast.value
+        // Verify November 2026 includes 4 days at 20,52,630 (17-20 Nov)
+        val (novForecast, decForecast, novInfo) = vm.calculateCyclePair(txList, settings.annualRatePercent, settings, "NOV_DEC")
         org.junit.Assert.assertTrue(novForecast.monthName.contains("November"))
-        org.junit.Assert.assertTrue("November interest should be less than October due to principal reduction", novForecast.totalInterest < octForecast.totalInterest)
+        org.junit.Assert.assertTrue("November should have a 4-day segment at 20,52,630", novForecast.segments.any { it.days == 4 && kotlin.math.abs(it.principal - 2052630.0) < 1.0 })
+        org.junit.Assert.assertTrue("November interest should be ~7297", novForecast.totalInterest in 7290.0..7310.0)
+        org.junit.Assert.assertTrue(novInfo.isPreviousMonthInterestLogged)
+        org.junit.Assert.assertTrue(decForecast.monthName.contains("December"))
+    }
+
+    @Test
+    fun verifyBankTransferAndDeductionDoNotAffectEmiOrInterestTotals() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = com.example.ui.LoanViewModel(app)
+        val baseList = com.example.data.SampleData.initialTransactions.take(12) // up to 10 Nov EMI (10,24,582)
+        val transferList = com.example.data.SampleData.initialTransactions.take(14) // includes 17 Nov (+10,28,048) & 21 Nov (-10,28,048)
+        val fullList = com.example.data.SampleData.initialTransactions // includes 30 Nov interest (7,297) & 10 Dec EMI (21,500)
+        val settings = com.example.data.LoanSettings()
+
+        val baseSummary = vm.computeDashboardSummary(baseList, settings)
+        val transferSummary = vm.computeDashboardSummary(transferList, settings)
+        val fullSummary = vm.computeDashboardSummary(fullList, settings)
+
+        assertEquals(1024582.0, transferSummary.currentOutstandingPrincipal, 0.01)
+        assertEquals(baseSummary.totalPaymentsMade, transferSummary.totalPaymentsMade, 0.01)
+        assertEquals(baseSummary.totalInterestCharged, transferSummary.totalInterestCharged, 0.01)
+        assertEquals("31 Oct 2026 logged", transferSummary.lastInterestPeriodLabel)
+
+        assertEquals(1010379.0, fullSummary.currentOutstandingPrincipal, 0.01)
+        assertEquals("30 Nov 2026 logged", fullSummary.lastInterestPeriodLabel)
+    }
+
+    @Test
+    fun verifyDateBasedInterestRateSettings() {
+        val settings = com.example.data.LoanSettings(
+            annualRatePercent = 8.1,
+            previousAnnualRatePercent = 7.35,
+            rateEffectiveDate = "15 Dec 2026",
+            rateChanges = listOf(
+                com.example.data.InterestRateChange("15 Oct 2026", 7.6),
+                com.example.data.InterestRateChange("15 Dec 2026", 8.1)
+            )
+        )
+        assertEquals(7.35, settings.rateForDate(2026, 10, 14), 0.001)
+        assertEquals(7.6, settings.rateForDate(2026, 10, 15), 0.001)
+        assertEquals(7.6, settings.rateForDate(2026, 11, 17), 0.001)
+        assertEquals(7.6, settings.rateForDate(2026, 12, 14), 0.001)
+        assertEquals(8.1, settings.rateForDate(2026, 12, 15), 0.001)
+        assertEquals(8.1, settings.rateForDate(2026, 12, 31), 0.001)
+    }
+
+    @Test
+    fun verifyChronologicalLedgerSortingByDate() {
+        val outOfOrder = listOf(
+            com.example.data.LoanTransaction(10L, "10 Dec 2026", com.example.data.TransactionType.PAYMENT, 21500.0, 0.0, "Dec EMI"),
+            com.example.data.LoanTransaction(11L, "30 Nov 2026", com.example.data.TransactionType.INTEREST_CHARGED, 7297.0, 0.0, "Nov interest"),
+            com.example.data.LoanTransaction(12L, "31 Jul 2026", com.example.data.TransactionType.INTEREST_CHARGED, 9884.0, 0.0, "Jul interest"),
+            com.example.data.LoanTransaction(13L, "31 Jul 2026", com.example.data.TransactionType.PAYMENT, 295000.0, 0.0, "Jul payment")
+        )
+        val sorted = com.example.data.LoanRepository.sortChronologically(outOfOrder)
+        assertEquals(listOf("31 Jul 2026", "31 Jul 2026", "30 Nov 2026", "10 Dec 2026"), sorted.map { it.date })
+        assertEquals(com.example.data.TransactionType.PAYMENT, sorted[0].type)
+        assertEquals(com.example.data.TransactionType.INTEREST_CHARGED, sorted[1].type)
+    }
+
+    @Test
+    fun verifyDecemberInterestAndPayoffMonthsAt76Percent() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = com.example.ui.LoanViewModel(app)
+        val settings = com.example.data.LoanSettings()
+        val txList = com.example.data.SampleData.initialTransactions
+
+        // 1. Active cycle in AUTO is DEC_JAN
+        val (decForecast, janForecast, cycleInfo) = vm.calculateCyclePair(txList, settings.annualRatePercent, settings, "AUTO")
+        assertEquals("DEC_JAN", cycleInfo.activeCycleKey)
+        assertEquals("December 2026", decForecast.monthName)
+        assertEquals("January 2027", janForecast.monthName)
+
+        // Exact Dec 2026 interest with rate split (7.6% 1-14 Dec, 8.1% 15-31 Dec):
+        // 9d @ 10,31,879 (7.6%) + 5d @ 10,10,379 (7.6%) + 17d @ 10,10,379 (8.1%) = 6,797.65
+        val expectedDecInterest =
+            (1031879.0 * 0.076 / 365.0 * 9.0) +
+            (1010379.0 * 0.076 / 365.0 * 5.0) +
+            (1010379.0 * 0.081 / 365.0 * 17.0)
+        assertEquals(expectedDecInterest, decForecast.totalInterest, 0.05)
+
+        // 2. Add December 2026 interest and verify payoff months & summary use 8.1%
+        val decInterestRounded = kotlin.math.round(expectedDecInterest)
+        val listWithDecInterest = txList + com.example.data.LoanTransaction(
+            id = 17L,
+            date = "31 Dec 2026",
+            type = com.example.data.TransactionType.INTEREST_CHARGED,
+            amount = decInterestRounded,
+            resultingBalance = 1010379.0 + decInterestRounded,
+            note = "December Month-End Interest charged"
+        )
+        val summaryWithDec = vm.computeDashboardSummary(listWithDecInterest, settings)
+        assertEquals(8.1, summaryWithDec.estimatedAnnualRate, 0.001)
+        assertEquals(1010379.0 + decInterestRounded, summaryWithDec.currentOutstandingPrincipal, 0.01)
+        assertEquals("31 Dec 2026 logged", summaryWithDec.lastInterestPeriodLabel)
+
+        // Verify payoff months formula at 8.1%
+        val monthlyRate81 = (8.1 / 100.0) / 12.0
+        val expectedMonths = kotlin.math.round(
+            -kotlin.math.ln(1.0 - (summaryWithDec.currentOutstandingPrincipal * monthlyRate81) / 21500.0) /
+                kotlin.math.ln(1.0 + monthlyRate81)
+        ).toInt()
+        assertEquals(expectedMonths, summaryWithDec.estimatedPayoffMonths)
+
+        // 3. Verify simulator also uses 8.1%
+        assertEquals(8.1, vm.simulatorState.value.annualRatePercent, 0.001)
+
+        // 4. Verify changing rate via updateLoanSettings updates forecast, payoff months, and simulator
+        val newRateChanges = settings.rateChanges + com.example.data.InterestRateChange("20 Dec 2026", 8.5)
+        vm.updateLoanSettings(
+            emi = 21500.0,
+            rate = 8.5,
+            dueDay = 10,
+            effectiveFromNextMonth = true,
+            previousEmi = 21500.0,
+            previousRate = 7.35,
+            rateEffectiveDate = "20 Dec 2026",
+            rateChanges = newRateChanges
+        )
+        assertEquals(8.5, vm.loanSettings.value.annualRatePercent, 0.001)
+        assertEquals(8.5, vm.simulatorState.value.annualRatePercent, 0.001)
+
+        val updatedSummary = vm.computeDashboardSummary(txList, vm.loanSettings.value)
+        assertEquals(8.5, updatedSummary.estimatedAnnualRate, 0.001)
+
+        val (decUpdated, _, _) = vm.calculateCyclePair(txList, 8.5, vm.loanSettings.value, "AUTO")
+        val expectedDecUpdated =
+            (1031879.0 * 0.076 / 365.0 * 9.0) +
+            (1010379.0 * 0.076 / 365.0 * 5.0) +
+            (1010379.0 * 0.081 / 365.0 * 5.0) +
+            (1010379.0 * 0.085 / 365.0 * 12.0)
+        assertEquals(expectedDecUpdated, decUpdated.totalInterest, 0.05)
     }
 }

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -48,6 +49,7 @@ import com.example.data.LoanTransaction
 import com.example.data.TransactionType
 import com.example.ui.LedgerFilter
 import com.example.ui.LoanViewModel
+import com.example.ui.PendingInterestMonth
 import com.example.ui.theme.MoneyBlue
 import com.example.ui.theme.MoneyGold
 import com.example.ui.theme.MoneyGreen
@@ -60,6 +62,8 @@ fun LedgerSection(
     onFilterChange: (LedgerFilter) -> Unit,
     onAddClick: () -> Unit,
     onDeleteClick: (LoanTransaction) -> Unit,
+    pendingInterestMonths: List<PendingInterestMonth> = emptyList(),
+    onLogPendingInterest: ((PendingInterestMonth) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val filteredList = transactions.filter { tx ->
@@ -67,6 +71,7 @@ fun LedgerSection(
             LedgerFilter.ALL -> true
             LedgerFilter.PAYMENTS -> tx.type == TransactionType.PAYMENT
             LedgerFilter.INTEREST -> tx.type == TransactionType.INTEREST_CHARGED
+            LedgerFilter.TRANSFERS -> tx.type == TransactionType.BANK_TRANSFER || tx.type == TransactionType.BANK_DEDUCTION
         }
     }
 
@@ -131,6 +136,81 @@ fun LedgerSection(
             }
         }
 
+        // Pending Monthly Interest Alerts (Chronological)
+        if (pendingInterestMonths.isNotEmpty() && onLogPendingInterest != null) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_ledger_pending_interest"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MoneyRed.copy(alpha = 0.08f)
+                ),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MoneyRed.copy(alpha = 0.35f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.ReceiptLong,
+                            contentDescription = null,
+                            tint = MoneyRed,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Unlogged Monthly Interest (${pendingInterestMonths.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MoneyRed
+                        )
+                    }
+                    pendingInterestMonths.forEach { pending ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${pending.monthName} ${pending.year} (${pending.lastDayDateStr})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Estimated: ${LoanViewModel.formatCurrencyDecimals(pending.estimatedAmount)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            Button(
+                                onClick = { onLogPendingInterest(pending) },
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .testTag("btn_ledger_log_interest_${pending.monthShort.lowercase()}"),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MoneyRed),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "Quick Log",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Filter Chips Row
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -168,6 +248,17 @@ fun LedgerSection(
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                 ),
                 modifier = Modifier.testTag("filter_chip_interest")
+            )
+            FilterChip(
+                selected = currentFilter == LedgerFilter.TRANSFERS,
+                onClick = { onFilterChange(LedgerFilter.TRANSFERS) },
+                label = { Text("Transfers") },
+                shape = RoundedCornerShape(10.dp),
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                modifier = Modifier.testTag("filter_chip_transfers")
             )
         }
 
@@ -224,6 +315,18 @@ fun TransactionItemCard(
             MoneyRed.copy(alpha = 0.12f),
             "+ ",
             Icons.AutoMirrored.Filled.TrendingUp
+        )
+        TransactionType.BANK_TRANSFER -> Tuple4(
+            MoneyBlue,
+            MoneyBlue.copy(alpha = 0.12f),
+            "+ ",
+            Icons.AutoMirrored.Filled.TrendingUp
+        )
+        TransactionType.BANK_DEDUCTION -> Tuple4(
+            MoneyBlue,
+            MoneyBlue.copy(alpha = 0.12f),
+            "- ",
+            Icons.AutoMirrored.Filled.TrendingDown
         )
         TransactionType.OPENING_BALANCE -> Tuple4(
             MoneyGold,

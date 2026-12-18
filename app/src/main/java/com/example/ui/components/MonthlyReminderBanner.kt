@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.LoanViewModel
+import com.example.ui.PendingInterestMonth
 import com.example.ui.ReminderStatusInfo
 import com.example.ui.theme.MoneyBlue
 import com.example.ui.theme.MoneyGold
@@ -53,6 +54,7 @@ fun MonthlyReminderBanner(
     onLogEmiPaid: () -> Unit,
     onLogPreviousMonthInterest: () -> Unit,
     onOpenReminderSettings: () -> Unit,
+    onLogPendingInterest: ((PendingInterestMonth) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -178,16 +180,46 @@ fun MonthlyReminderBanner(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         if (!status.isInterestLoggedForPreviousMonth) {
-                            Button(
-                                onClick = onLogPreviousMonthInterest,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(28.dp),
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MoneyRed),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text("Log ₹${LoanViewModel.formatCurrency(status.pendingInterestAmount)}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            if (status.pendingInterestMonths.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    status.pendingInterestMonths.forEach { pending ->
+                                        Button(
+                                            onClick = {
+                                                if (onLogPendingInterest != null) {
+                                                    onLogPendingInterest(pending)
+                                                } else {
+                                                    onLogPreviousMonthInterest()
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(28.dp)
+                                                .testTag("btn_home_log_interest_${pending.monthShort.lowercase()}"),
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = MoneyRed),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                "Log ${pending.monthShort} (${LoanViewModel.formatCurrency(pending.estimatedAmount)})",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Button(
+                                    onClick = onLogPreviousMonthInterest,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(28.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MoneyRed),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text("Log ${LoanViewModel.formatCurrency(status.pendingInterestAmount)}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
                             }
                         }
                     }

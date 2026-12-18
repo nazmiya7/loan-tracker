@@ -1,11 +1,56 @@
 package com.example.data
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 
 class LoanRepository(private val dao: TransactionDao) {
 
-    val allTransactionsAsc: Flow<List<LoanTransaction>> = dao.getAllTransactionsAsc()
-    val allTransactionsDesc: Flow<List<LoanTransaction>> = dao.getAllTransactionsDesc()
+    val allTransactionsAsc: Flow<List<LoanTransaction>> =
+        dao.getAllTransactionsAsc().map { sortChronologically(it) }
+    val allTransactionsDesc: Flow<List<LoanTransaction>> =
+        dao.getAllTransactionsAsc().map { sortChronologically(it).reversed() }
+
+    companion object {
+        fun dateSortKey(dateStr: String): Int {
+            val trimmed = dateStr.trim()
+            val formats = listOf("dd MMM yyyy", "d MMM yyyy", "yyyy-MM-dd", "MMM dd, yyyy")
+            for (pattern in formats) {
+                try {
+                    val sdf = SimpleDateFormat(pattern, Locale.ENGLISH).apply { isLenient = false }
+                    val parsed = sdf.parse(trimmed) ?: continue
+                    val cal = Calendar.getInstance().apply { time = parsed }
+                    return cal.get(Calendar.YEAR) * 10000 +
+                        (cal.get(Calendar.MONTH) + 1) * 100 +
+                        cal.get(Calendar.DAY_OF_MONTH)
+                } catch (_: Exception) {
+                    // Try next format
+                }
+            }
+            return Int.MAX_VALUE
+        }
+
+        private fun sameDayTypeOrder(type: TransactionType): Int = when (type) {
+            TransactionType.OPENING_BALANCE -> 0
+            TransactionType.BALANCE_UPDATE -> 1
+            TransactionType.PAYMENT -> 2
+            TransactionType.BANK_TRANSFER -> 3
+            TransactionType.BANK_DEDUCTION -> 4
+            TransactionType.INTEREST_CHARGED -> 5
+        }
+
+        fun sortChronologically(list: List<LoanTransaction>): List<LoanTransaction> {
+            return list.sortedWith(
+                compareBy<LoanTransaction>(
+                    { dateSortKey(it.date) },
+                    { sameDayTypeOrder(it.type) },
+                    { it.id }
+                )
+            )
+        }
+    }
 
     suspend fun insertTransaction(transaction: LoanTransaction): Long {
         return dao.insert(transaction)
@@ -26,7 +71,7 @@ class LoanRepository(private val dao: TransactionDao) {
     }
 
     suspend fun recalculateBalances() {
-        val list = dao.getAllList()
+        val list = sortChronologically(dao.getAllList())
         if (list.isEmpty()) return
 
         var runningBalance = list.first().resultingBalance
@@ -40,6 +85,8 @@ class LoanRepository(private val dao: TransactionDao) {
                 runningBalance = when (tx.type) {
                     TransactionType.PAYMENT -> kotlin.math.max(0.0, runningBalance - tx.amount)
                     TransactionType.INTEREST_CHARGED -> runningBalance + tx.amount
+                    TransactionType.BANK_TRANSFER -> runningBalance + tx.amount
+                    TransactionType.BANK_DEDUCTION -> kotlin.math.max(0.0, runningBalance - tx.amount)
                     TransactionType.OPENING_BALANCE -> tx.amount
                     TransactionType.BALANCE_UPDATE -> tx.amount
                 }
@@ -76,6 +123,35 @@ class LoanRepository(private val dao: TransactionDao) {
             }
             if (toUpdate.isNotEmpty()) {
                 dao.updateAll(toUpdate)
+            }
+
+            // Ensure all shared Sep-Nov 2026 entries exist on upgraded installs
+            val currentList = if (toUpdate.isNotEmpty()) dao.getAllList() else list
+            val missingShared = SampleData.initialTransactions.drop(8).filter { target ->
+                val monthToken = target.date.split(" ").getOrNull(1) ?: ""
+                when (target.type) {
+                    TransactionType.INTEREST_CHARGED -> currentList.none {
+                        it.type == TransactionType.INTEREST_CHARGED &&
+                            it.date.contains(monthToken, ignoreCase = true) &&
+                            it.date.contains("2026")
+                    }
+                    TransactionType.PAYMENT -> currentList.none {
+                        it.type == TransactionType.PAYMENT &&
+                            it.date.contains(monthToken, ignoreCase = true) &&
+                            it.date.contains("2026") &&
+                            kotlin.math.abs(it.amount - target.amount) < 1.0
+                    }
+                    TransactionType.BANK_TRANSFER, TransactionType.BANK_DEDUCTION -> currentList.none {
+                        it.type == target.type &&
+                            it.date.equals(target.date, ignoreCase = true) &&
+                            kotlin.math.abs(it.amount - target.amount) < 1.0
+                    }
+                    else -> false
+                }
+            }
+            if (missingShared.isNotEmpty()) {
+                dao.insertAll(missingShared.map { it.copy(id = 0) })
+                recalculateBalances()
             }
         }
     }

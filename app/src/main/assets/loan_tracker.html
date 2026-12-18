@@ -440,7 +440,7 @@
             <span>Annual Interest Rate</span>
             <span class="px-2 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800/60 text-[10px] font-medium">Locked</span>
           </div>
-          <div class="text-2xl sm:text-3xl font-bold font-mono text-amber-300 tracking-tight">7.35% <span class="text-sm font-normal text-slate-400">p.a.</span></div>
+          <div class="text-2xl sm:text-3xl font-bold font-mono text-amber-300 tracking-tight">7.6% <span class="text-sm font-normal text-slate-400">p.a.</span></div>
           <div class="mt-2 text-xs text-slate-300 font-mono flex items-center justify-between">
             <span class="text-slate-400">Daily Cost:</span>
             <span id="statDailyCost" class="text-amber-400 font-bold">₹232.38 / day</span>
@@ -533,11 +533,11 @@
           <div class="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between">
             <div>
               <div class="text-xs text-slate-400 uppercase font-semibold">Fixed Interest Rate</div>
-              <div class="text-lg font-bold font-mono text-amber-300 mt-0.5">7.35% p.a.</div>
+              <div class="text-lg font-bold font-mono text-amber-300 mt-0.5">7.6% p.a.</div>
             </div>
             <div class="text-right">
               <div class="text-[11px] text-slate-400">Daily Multiplier</div>
-              <div class="text-xs font-mono text-sky-400 font-bold">7.35% / 365 = 0.020137%</div>
+              <div class="text-xs font-mono text-sky-400 font-bold">7.6% / 365 = 0.020822%</div>
             </div>
           </div>
 
@@ -1017,7 +1017,7 @@
       { id: 8, date: "27 Sep 2026", type: "PAYMENT", amount: 100000, balance: 1054003, note: "Part Payment / Payoff = 1,00,000 | Resulting Balance = 1,054,003" }
     ];
 
-    const FIXED_ANNUAL_RATE = 7.35; // 7.35% p.a.
+    const FIXED_ANNUAL_RATE = 7.6; // 7.6% p.a. from 15 Oct 2026 onwards (7.35% prior)
 
     let transactions = [];
     let currentFilter = 'ALL';

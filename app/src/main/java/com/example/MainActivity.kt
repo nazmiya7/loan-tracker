@@ -396,6 +396,7 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
                                     onLogTransaction = { showAddDialog = true },
                                     onLogEmiPaid = { viewModel.logCurrentEmiPayment() },
                                     onLogPreviousMonthInterest = { viewModel.logPreviousMonthInterest() },
+                                    onLogPendingInterest = { pending -> viewModel.logPendingMonthInterest(pending) },
                                     onConfigureSettings = { navigateToTab(8) },
                                     onAskAiAdvisor = { navigateToTab(7) }
                                 )
@@ -529,7 +530,9 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
                                     currentFilter = filter,
                                     onFilterChange = { viewModel.setFilter(it) },
                                     onAddClick = { showAddDialog = true },
-                                    onDeleteClick = { tx -> transactionToDelete = tx }
+                                    onDeleteClick = { tx -> transactionToDelete = tx },
+                                    pendingInterestMonths = reminderStatusInfo.pendingInterestMonths,
+                                    onLogPendingInterest = { pending -> viewModel.logPendingMonthInterest(pending) }
                                 )
                             }
                             item {
@@ -604,8 +607,8 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
                                     onTriggerTestReminder = { type -> viewModel.triggerTestReminder(type) },
                                     onLogEmiPayment = { viewModel.logCurrentEmiPayment() },
                                     onLogPreviousMonthInterest = { viewModel.logPreviousMonthInterest() },
-                                    onSaveSettings = { emi, rate, dueDay, effectiveFromNextMonth, previousEmi ->
-                                        viewModel.updateLoanSettings(emi, rate, dueDay, effectiveFromNextMonth, previousEmi)
+                                    onSaveSettings = { emi, rate, dueDay, effectiveFromNextMonth, previousEmi, previousRate, rateEffectiveDate, rateChanges ->
+                                        viewModel.updateLoanSettings(emi, rate, dueDay, effectiveFromNextMonth, previousEmi, previousRate, rateEffectiveDate, rateChanges)
                                     },
                                     onResetSettings = {
                                         viewModel.resetSettingsToDefault()

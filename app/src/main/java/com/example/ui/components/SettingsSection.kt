@@ -5,6 +5,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,9 +21,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CurrencyRupee
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Savings
@@ -35,6 +39,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -56,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.InterestRateChange
 import com.example.data.LoanSettings
 import com.example.ui.DashboardSummary
 import com.example.ui.LoanViewModel
@@ -84,7 +90,7 @@ fun SettingsSection(
     onTriggerTestReminder: ((ReminderType) -> Unit)? = null,
     onLogEmiPayment: (() -> Unit)? = null,
     onLogPreviousMonthInterest: (() -> Unit)? = null,
-    onSaveSettings: (emi: Double, rate: Double, dueDay: Int, effectiveFromNextMonth: Boolean, previousEmi: Double) -> Unit,
+    onSaveSettings: (emi: Double, rate: Double, dueDay: Int, effectiveFromNextMonth: Boolean, previousEmi: Double, previousRate: Double, rateEffectiveDate: String, rateChanges: List<InterestRateChange>) -> Unit,
     onResetSettings: () -> Unit,
     onNavigateToDashboard: () -> Unit
 ) {
@@ -94,6 +100,18 @@ fun SettingsSection(
     var rateInput by remember(currentSettings.annualRatePercent) {
         mutableStateOf(currentSettings.annualRatePercent.toString())
     }
+    var previousRateInput by remember(currentSettings.previousAnnualRatePercent) {
+        mutableStateOf(currentSettings.previousAnnualRatePercent.toString())
+    }
+    var rateEffectiveDate by remember(currentSettings.rateEffectiveDate) {
+        mutableStateOf(currentSettings.rateEffectiveDate)
+    }
+    var rateChanges by remember(currentSettings.rateChanges) {
+        mutableStateOf(currentSettings.rateChanges)
+    }
+    var newChangeDate by remember { mutableStateOf("15 Dec 2026") }
+    var newChangeRateInput by remember { mutableStateOf("8.1") }
+    var showRateDatePicker by remember { mutableStateOf(false) }
     var selectedDueDay by remember(currentSettings.emiDueDayOfMonth) {
         mutableStateOf(currentSettings.emiDueDayOfMonth)
     }
@@ -114,6 +132,7 @@ fun SettingsSection(
 
     val parsedEmi = emiInput.toDoubleOrNull() ?: currentSettings.monthlyEmiAmount
     val parsedRate = rateInput.toDoubleOrNull() ?: currentSettings.annualRatePercent
+    val parsedPrevRate = previousRateInput.toDoubleOrNull() ?: currentSettings.previousAnnualRatePercent
     val parsedPrevEmi = previousEmiInput.toDoubleOrNull() ?: currentSettings.previousEmiAmount
     val currentBalance = dashboardSummary.currentOutstandingPrincipal
 
@@ -892,7 +911,7 @@ fun SettingsSection(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                val ratePresets = listOf("7.10", "7.35", "7.65", "8.00", "8.50")
+                val ratePresets = listOf("7.35", "7.6", "8.1", "8.5", "9.0")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -909,6 +928,172 @@ fun SettingsSection(
                                 selectedContainerColor = MoneyBlue,
                                 selectedLabelColor = Color.White
                             )
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Date-Based Interest Rate History / Schedule
+                Text(
+                    text = "Date-Based Rate Schedule",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                OutlinedTextField(
+                    value = previousRateInput,
+                    onValueChange = { previousRateInput = it },
+                    label = { Text("Initial Base Rate Before First Change (%)") },
+                    placeholder = { Text("7.35") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_settings_prev_rate"),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    suffix = { Text("% p.a.", fontWeight = FontWeight.Bold, color = MoneyBlue) },
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Existing Rate Change Milestones
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    rateChanges.forEachIndexed { idx, change ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MoneyBlue.copy(alpha = 0.08f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "From ${change.effectiveDate} onwards → ${change.ratePercent}% p.a.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MoneyBlue
+                                )
+                                if (rateChanges.size > 1) {
+                                    IconButton(
+                                        onClick = {
+                                            val updated = rateChanges.filterIndexed { i, _ -> i != idx }
+                                            rateChanges = updated
+                                            updated.lastOrNull()?.let {
+                                                rateInput = it.ratePercent.toString()
+                                                rateEffectiveDate = it.effectiveDate
+                                            }
+                                        },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Remove rate change",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Add New Rate Change from Specific Date
+                if (showRateDatePicker) {
+                    TransactionDatePickerDialog(
+                        initialDateStr = newChangeDate,
+                        onDismiss = { showRateDatePicker = false },
+                        onDateSelected = { selectedDate ->
+                            newChangeDate = selectedDate
+                            showRateDatePicker = false
+                        }
+                    )
+                }
+
+                Text(
+                    text = "Add Rate Update From Date:",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val rateDateInteraction = remember { MutableInteractionSource() }
+                    LaunchedEffect(rateDateInteraction) {
+                        rateDateInteraction.interactions.collect { interaction ->
+                            if (interaction is PressInteraction.Release) {
+                                showRateDatePicker = true
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newChangeDate,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Effective Date") },
+                        interactionSource = rateDateInteraction,
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .testTag("input_settings_rate_effective_date"),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    OutlinedTextField(
+                        value = newChangeRateInput,
+                        onValueChange = { newChangeRateInput = it },
+                        label = { Text("New Rate %") },
+                        placeholder = { Text("8.1") },
+                        modifier = Modifier
+                            .weight(0.8f)
+                            .testTag("input_settings_new_rate_change"),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    Button(
+                        onClick = {
+                            val parsedNew = newChangeRateInput.toDoubleOrNull()
+                            if (parsedNew != null && parsedNew > 0.0 && newChangeDate.isNotBlank()) {
+                                val filtered = rateChanges.filterNot {
+                                    it.effectiveDate.equals(newChangeDate.trim(), ignoreCase = true)
+                                }
+                                val updated = (filtered + InterestRateChange(newChangeDate.trim(), parsedNew))
+                                    .sortedBy { ch ->
+                                        LoanSettings.parseDateTriple(ch.effectiveDate)?.let { (y, m, d) ->
+                                            LoanSettings.dateKey(y, m, d)
+                                        } ?: Int.MAX_VALUE
+                                    }
+                                rateChanges = updated
+                                updated.lastOrNull()?.let {
+                                    rateInput = it.ratePercent.toString()
+                                    rateEffectiveDate = it.effectiveDate
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("btn_add_rate_change"),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add Rate Change",
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -1028,7 +1213,10 @@ fun SettingsSection(
                 onClick = {
                     onResetSettings()
                     emiInput = "21500"
-                    rateInput = "7.35"
+                    rateInput = "8.1"
+                    previousRateInput = "7.35"
+                    rateEffectiveDate = "15 Dec 2026"
+                    rateChanges = LoanSettings.defaultRateChanges()
                     selectedDueDay = 10
                     effectiveFromNextMonth = true
                     previousEmiInput = "21500"
@@ -1051,7 +1239,7 @@ fun SettingsSection(
             Button(
                 onClick = {
                     if (livePayoffPreview.isValid) {
-                        onSaveSettings(parsedEmi, parsedRate, selectedDueDay, effectiveFromNextMonth, parsedPrevEmi)
+                        onSaveSettings(parsedEmi, parsedRate, selectedDueDay, effectiveFromNextMonth, parsedPrevEmi, parsedPrevRate, rateEffectiveDate, rateChanges)
                         showSavedBanner = true
                     }
                 },

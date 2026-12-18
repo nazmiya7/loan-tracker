@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.DashboardSummary
 import com.example.ui.LoanViewModel
+import com.example.ui.PendingInterestMonth
 import com.example.ui.theme.DarkBackground
 import com.example.ui.ReminderStatusInfo
 import com.example.ui.theme.EmeraldPrimaryDark
@@ -64,6 +65,7 @@ fun DashboardSection(
     onLogTransaction: () -> Unit = {},
     onLogEmiPaid: (() -> Unit)? = null,
     onLogPreviousMonthInterest: (() -> Unit)? = null,
+    onLogPendingInterest: ((PendingInterestMonth) -> Unit)? = null,
     onConfigureSettings: (() -> Unit)? = null,
     onAskAiAdvisor: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -106,7 +108,8 @@ fun DashboardSection(
                 status = reminderStatus,
                 onLogEmiPaid = { onLogEmiPaid?.invoke() },
                 onLogPreviousMonthInterest = { onLogPreviousMonthInterest?.invoke() },
-                onOpenReminderSettings = { onConfigureSettings?.invoke() }
+                onOpenReminderSettings = { onConfigureSettings?.invoke() },
+                onLogPendingInterest = onLogPendingInterest
             )
         }
 
@@ -416,7 +419,7 @@ fun DashboardSection(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Sep 11-30 period logged",
+                        text = summary.lastInterestPeriodLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         fontSize = 10.sp

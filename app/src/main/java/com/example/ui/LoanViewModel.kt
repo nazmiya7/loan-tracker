@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.InterestRateChange
 import com.example.data.LoanDatabase
 import com.example.data.LoanPreferences
 import com.example.data.LoanRepository
@@ -39,8 +40,8 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class SimulatorState(
-    val principalInput: String = "1017937",
-    val annualRatePercent: Double = 7.35,
+    val principalInput: String = "1010379",
+    val annualRatePercent: Double = 8.1,
     val extraPaymentInput: String = "100000",
     val daysInMonth: Int = 31,
     val regularMonthlyPaymentInput: String = "21500",
@@ -89,6 +90,15 @@ data class ActiveCycleInfo(
     val bannerMessage: String = ""
 )
 
+data class PendingInterestMonth(
+    val monthName: String,
+    val monthShort: String,
+    val monthNumber: Int,
+    val year: String,
+    val lastDayDateStr: String,
+    val estimatedAmount: Double
+)
+
 data class ReminderStatusInfo(
     val isEmiPaidThisMonth: Boolean = false,
     val emiPaidDate: String? = null,
@@ -102,7 +112,8 @@ data class ReminderStatusInfo(
     val currentMonthLabel: String = "October 2026",
     val previousMonthLabel: String = "September 2026",
     val nextEmiDueDateLabel: String = "10th of every month",
-    val nextInterestLogDateLabel: String = "1st of every month"
+    val nextInterestLogDateLabel: String = "1st of every month",
+    val pendingInterestMonths: List<PendingInterestMonth> = emptyList()
 )
 
 data class ParticularDateCustomState(
@@ -199,13 +210,15 @@ data class DashboardSummary(
     val previousMonthlyPayoff: Double = 21500.0,
     val effectiveFromNextMonth: Boolean = true,
     val baselinePayoffMonths: Int = 59,
-    val monthsSavedByNewEmi: Int = 0
+    val monthsSavedByNewEmi: Int = 0,
+    val lastInterestPeriodLabel: String = "Sep 11-30 period logged"
 )
 
 enum class LedgerFilter {
     ALL,
     PAYMENTS,
-    INTEREST
+    INTEREST,
+    TRANSFERS
 }
 
 class LoanViewModel(application: Application) : AndroidViewModel(application) {
@@ -232,18 +245,41 @@ class LoanViewModel(application: Application) : AndroidViewModel(application) {
         rate: Double,
         dueDay: Int,
         effectiveFromNextMonth: Boolean = true,
-        previousEmi: Double = 21500.0
+        previousEmi: Double = 21500.0,
+        previousRate: Double = _loanSettings.value.previousAnnualRatePercent,
+        rateEffectiveDate: String = _loanSettings.value.rateEffectiveDate,
+        rateChanges: List<InterestRateChange> = _loanSettings.value.rateChanges
     ) {
+        val rawSortedChanges = rateChanges.sortedBy { change ->
+            LoanSettings.parseDateTriple(change.effectiveDate)?.let { (y, m, d) ->
+                LoanSettings.dateKey(y, m, d)
+            } ?: Int.MAX_VALUE
+        }
+        val sortedChanges = if (
+            rawSortedChanges.isNotEmpty() &&
+            abs(rawSortedChanges.last().ratePercent - rate) > 1e-6 &&
+            rate > 0.0
+        ) {
+            rawSortedChanges.dropLast(1) + rawSortedChanges.last().copy(ratePercent = rate)
+        } else {
+            rawSortedChanges
+        }
+        val effectiveRate = if (rate > 0.0) rate else (sortedChanges.lastOrNull()?.ratePercent ?: 8.1)
+        val effectiveDate = sortedChanges.lastOrNull()?.effectiveDate
+            ?: rateEffectiveDate.ifBlank { LoanPreferences.DEFAULT_RATE_EFFECTIVE_DATE }
         val updated = LoanSettings(
             monthlyEmiAmount = emi,
-            annualRatePercent = rate,
+            annualRatePercent = effectiveRate,
             emiDueDayOfMonth = dueDay.coerceIn(1, 28),
             previousEmiAmount = previousEmi,
-            effectiveFromNextMonth = effectiveFromNextMonth
+            effectiveFromNextMonth = effectiveFromNextMonth,
+            previousAnnualRatePercent = previousRate,
+            rateEffectiveDate = effectiveDate,
+            rateChanges = sortedChanges
         )
         _loanSettings.value = updated
         loanPreferences.saveSettings(updated)
-        _simulatorState.value = _simulatorState.value.copy(annualRatePercent = rate)
+        _simulatorState.value = _simulatorState.value.copy(annualRatePercent = effectiveRate)
     }
 
     fun updateEmiAmount(amount: Double) {
@@ -303,7 +339,21 @@ class LoanViewModel(application: Application) : AndroidViewModel(application) {
         LoanReminderScheduler.triggerImmediateTest(getApplication(), type)
     }
 
+    fun logPendingMonthInterest(pending: PendingInterestMonth) {
+        addTransaction(
+            date = pending.lastDayDateStr,
+            type = TransactionType.INTEREST_CHARGED,
+            amount = pending.estimatedAmount,
+            note = "${pending.monthName} Month-End Interest charged"
+        )
+    }
+
     fun logPreviousMonthInterest(amount: Double = 0.0, dateStr: String = "", monthLabel: String = "") {
+        val firstPending = reminderStatusInfo.value.pendingInterestMonths.firstOrNull()
+        if (amount <= 0.0 && dateStr.isBlank() && monthLabel.isBlank() && firstPending != null) {
+            logPendingMonthInterest(firstPending)
+            return
+        }
         val cal = Calendar.getInstance()
         val monthNames = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
         val fullMonthNames = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
@@ -437,12 +487,12 @@ class LoanViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = computeDashboardSummary(emptyList(), loanPreferences.loadSettings())
     )
 
-    val reminderStatusInfo: StateFlow<ReminderStatusInfo> = transactions.map { list ->
-        computeReminderStatus(list)
+    val reminderStatusInfo: StateFlow<ReminderStatusInfo> = combine(transactions, _loanSettings) { list, settings ->
+        computeReminderStatus(list, settings)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = computeReminderStatus(emptyList())
+        initialValue = computeReminderStatus(emptyList(), loanPreferences.loadSettings())
     )
 
     val simulatorResult: StateFlow<SimulatorResult> = _simulatorState.combine(transactions) { sim, txList ->
@@ -503,7 +553,7 @@ class LoanViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = calculateCyclePair(emptyList(), 7.35, loanPreferences.loadSettings(), "AUTO").third
+        initialValue = calculateCyclePair(emptyList(), loanPreferences.loadSettings().annualRatePercent, loanPreferences.loadSettings(), "AUTO").third
     )
 
     val thisMonthForecast: StateFlow<MonthInterestBreakdown> = combine(
@@ -516,7 +566,7 @@ class LoanViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = calculateCyclePair(emptyList(), 7.35, loanPreferences.loadSettings(), "AUTO").first
+        initialValue = calculateCyclePair(emptyList(), loanPreferences.loadSettings().annualRatePercent, loanPreferences.loadSettings(), "AUTO").first
     )
 
     val nextMonthForecast: StateFlow<MonthInterestBreakdown> = combine(
@@ -529,7 +579,7 @@ class LoanViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = calculateCyclePair(emptyList(), 7.35, loanPreferences.loadSettings(), "AUTO").second
+        initialValue = calculateCyclePair(emptyList(), loanPreferences.loadSettings().annualRatePercent, loanPreferences.loadSettings(), "AUTO").second
     )
 
     val particularDateResult: StateFlow<ParticularDateCalculation> = combine(
@@ -545,9 +595,9 @@ class LoanViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = calculateParticularDateCustom(
             ParticularDateCustomState(),
-            calculateCyclePair(emptyList(), 7.35, loanPreferences.loadSettings(), "AUTO").first,
-            calculateCyclePair(emptyList(), 7.35, loanPreferences.loadSettings(), "AUTO").second,
-            7.35,
+            calculateCyclePair(emptyList(), loanPreferences.loadSettings().annualRatePercent, loanPreferences.loadSettings(), "AUTO").first,
+            calculateCyclePair(emptyList(), loanPreferences.loadSettings().annualRatePercent, loanPreferences.loadSettings(), "AUTO").second,
+            loanPreferences.loadSettings().annualRatePercent,
             loanPreferences.loadSettings()
         )
     )
@@ -570,7 +620,7 @@ class LoanViewModel(application: Application) : AndroidViewModel(application) {
 👋 **Hello! I'm your AI Loan Expert & Advisor.**
 
 I have real-time access to your live loan account:
-• **Current Balance:** ₹10,54,003 at **7.35% p.a.** (₹212.24/day)
+• **Current Balance:** ₹10,24,582 at **7.6% p.a.** (7.35% before 15 Oct 2026)
 • **Scheduled Monthly EMI:** ₹21,500 due on the 10th
 • **Debt-Free Target:** ~4 yrs 11 mos remaining
 
@@ -755,6 +805,8 @@ How can I assist your loan strategy today?
             val newBalance = when (type) {
                 TransactionType.PAYMENT -> max(0.0, lastBalance - amount)
                 TransactionType.INTEREST_CHARGED -> lastBalance + amount
+                TransactionType.BANK_TRANSFER -> lastBalance + amount
+                TransactionType.BANK_DEDUCTION -> max(0.0, lastBalance - amount)
                 TransactionType.OPENING_BALANCE -> amount
                 TransactionType.BALANCE_UPDATE -> amount
             }
@@ -852,6 +904,11 @@ How can I assist your loan strategy today?
         val currentOutstanding = list.lastOrNull()?.resultingBalance ?: 0.0
         val lastInterestTx = list.filter { it.type == TransactionType.INTEREST_CHARGED }.lastOrNull()
         val lastInterest = lastInterestTx?.amount ?: 7663.0
+        val lastInterestLabel = if (lastInterestTx != null) {
+            "${lastInterestTx.date} logged"
+        } else {
+            "No interest logged"
+        }
 
         val estimatedRate = settings.annualRatePercent
 
@@ -918,7 +975,8 @@ How can I assist your loan strategy today?
             previousMonthlyPayoff = previousMonthly,
             effectiveFromNextMonth = settings.effectiveFromNextMonth,
             baselinePayoffMonths = baselineMonths,
-            monthsSavedByNewEmi = savedByNewEmi
+            monthsSavedByNewEmi = savedByNewEmi,
+            lastInterestPeriodLabel = lastInterestLabel
         )
     }
 
@@ -957,9 +1015,20 @@ How can I assist your loan strategy today?
         }
     }
 
-    private fun computeReminderStatus(txList: List<LoanTransaction>): ReminderStatusInfo {
+    private fun parseMonthYearFromTxDate(dateStr: String): Pair<Int, Int>? {
+        val monthNames = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        val mIdx = monthNames.indexOfFirst { dateStr.contains(it, ignoreCase = true) }
+        if (mIdx < 0) return null
+        val y = Regex("""\b(20\d\d)\b""").find(dateStr)?.value?.toIntOrNull() ?: return null
+        return y to mIdx
+    }
+
+    private fun computeReminderStatus(
+        txList: List<LoanTransaction>,
+        settings: LoanSettings = loanPreferences.loadSettings()
+    ): ReminderStatusInfo {
         val cal = Calendar.getInstance()
-        val currentMonth = cal.get(Calendar.MONTH) // 8=Sep, 9=Oct, 10=Nov
+        val currentMonth = cal.get(Calendar.MONTH)
         val monthNames = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
         val fullMonthNames = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
         val currentMonthName = fullMonthNames[currentMonth]
@@ -969,20 +1038,15 @@ How can I assist your loan strategy today?
         val prevMonthShort = monthNames[prevMonthIndex]
         val currentYear = cal.get(Calendar.YEAR)
 
-        val nextMonthIndex = (currentMonth + 1) % 12
-        val nextMonthShort = monthNames[nextMonthIndex]
-
-        val dueDay = loanSettings.value.emiDueDayOfMonth
-        val expectedEmi = loanSettings.value.monthlyEmiAmount
-        val rate = loanSettings.value.annualRatePercent
+        val dueDay = settings.emiDueDayOfMonth
+        val expectedEmi = settings.monthlyEmiAmount
+        val rate = settings.annualRatePercent
 
         val emiTx = txList.findLast { tx ->
             tx.type == TransactionType.PAYMENT &&
             (tx.date.contains(currentMonthShort, ignoreCase = true) || tx.note.contains(currentMonthShort, ignoreCase = true)) &&
             tx.amount >= (expectedEmi * 0.7)
         }
-
-        val interestTx = findInterestTxForMonth(prevMonthShort, prevMonthName, currentMonthShort, txList)
 
         val detectedYear = txList.lastOrNull()?.date?.let { Regex("""\b(20\d\d)\b""").find(it)?.value }
             ?: currentYear.toString()
@@ -991,61 +1055,74 @@ How can I assist your loan strategy today?
         } else {
             detectedYear
         }
-        val pendingInterest = if (interestTx == null) {
-            when {
-                prevMonthShort.equals("Sep", ignoreCase = true) -> {
-                    calculateSeptemberForecast(txList, rate, loanSettings.value, detectedYear).totalInterest
-                }
-                prevMonthShort.equals("Oct", ignoreCase = true) -> {
-                    val monthOpeningTx = txList.firstOrNull { tx ->
-                        (tx.type == TransactionType.OPENING_BALANCE || tx.type == TransactionType.BALANCE_UPDATE) &&
-                        (tx.date.contains("Oct", ignoreCase = true) || tx.date.contains("October", ignoreCase = true))
-                    }
-                    val sepTx = findInterestTxForMonth("Sep", "September", "Oct", txList)
-                    val lastSepTx = txList.lastOrNull { it.date.contains("Sep", ignoreCase = true) }
-                    val sepForecast = calculateSeptemberForecast(txList, rate, loanSettings.value, detectedYear)
-                    val octOpening = monthOpeningTx?.resultingBalance
-                        ?: sepTx?.resultingBalance
-                        ?: (if (lastSepTx != null) lastSepTx.resultingBalance + sepForecast.totalInterest else 1060933.0)
-                    calculateOctoberForecast(txList, rate, loanSettings.value, octOpening, detectedYear).totalInterest
-                }
-                prevMonthShort.equals("Nov", ignoreCase = true) -> {
-                    val monthOpeningTx = txList.firstOrNull { tx ->
-                        (tx.type == TransactionType.OPENING_BALANCE || tx.type == TransactionType.BALANCE_UPDATE) &&
-                        (tx.date.contains("Oct", ignoreCase = true) || tx.date.contains("October", ignoreCase = true))
-                    }
-                    val sepTx = findInterestTxForMonth("Sep", "September", "Oct", txList)
-                    val lastSepTx = txList.lastOrNull { it.date.contains("Sep", ignoreCase = true) }
-                    val sepForecast = calculateSeptemberForecast(txList, rate, loanSettings.value, detectedYear)
-                    val octOpening = monthOpeningTx?.resultingBalance
-                        ?: sepTx?.resultingBalance
-                        ?: (if (lastSepTx != null) lastSepTx.resultingBalance + sepForecast.totalInterest else 1060933.0)
-                    val octForecast = calculateOctoberForecast(txList, rate, loanSettings.value, octOpening, detectedYear)
-                    val octTx = findInterestTxForMonth("Oct", "October", "Nov", txList)
-                    val novOpening = octTx?.resultingBalance ?: octForecast.closingWithInterest
-                    calculateNovemberForecast(txList, rate, loanSettings.value, novOpening, detectedYear).totalInterest
-                }
-                else -> {
-                    val prevCal = (cal.clone() as Calendar).apply { add(Calendar.MONTH, -1) }
-                    val daysInPrev = prevCal.getActualMaximum(Calendar.DAY_OF_MONTH)
-                    val bal = txList.lastOrNull()?.resultingBalance ?: 1054003.0
-                    calculateGenericMonthForecast(
-                        monthNameOnly = prevMonthName,
-                        monthShort = prevMonthShort,
-                        monthNumber = prevMonthIndex + 1,
-                        totalDays = daysInPrev,
-                        defaultOpening = bal,
-                        openingOverride = bal,
-                        txList = txList,
-                        rate = rate,
-                        settings = loanSettings.value,
-                        year = prevYear
-                    ).totalInterest
-                }
+
+        // Chronological detection of unlogged past months from earliest ledger month up to prevMonth
+        val earliestMonthYear = txList.firstOrNull()?.let { parseMonthYearFromTxDate(it.date) } ?: (2026 to 8)
+        val pendingMonths = mutableListOf<PendingInterestMonth>()
+        var iterYear = earliestMonthYear.first
+        var iterMonth = earliestMonthYear.second
+        var chainedOpening: Double? = null
+
+        var guard = 0
+        while ((iterYear < currentYear || (iterYear == currentYear && iterMonth < currentMonth)) && guard < 36) {
+            guard++
+            val mShort = monthNames[iterMonth]
+            val mName = fullMonthNames[iterMonth]
+            val nextMShort = monthNames[(iterMonth + 1) % 12]
+            val iterYearStr = iterYear.toString()
+            val mCal = (cal.clone() as Calendar).apply {
+                set(Calendar.YEAR, iterYear)
+                set(Calendar.MONTH, iterMonth)
+                set(Calendar.DAY_OF_MONTH, 1)
             }
-        } else {
-            interestTx.amount
+            val daysInM = mCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+
+            val interestTxForM = findInterestTxForMonth(mShort, mName, nextMShort, txList)
+            val forecastForM = when (iterMonth) {
+                8 -> calculateSeptemberForecast(txList, rate, settings, iterYearStr)
+                9 -> calculateOctoberForecast(txList, rate, settings, chainedOpening, iterYearStr)
+                10 -> calculateNovemberForecast(txList, rate, settings, chainedOpening ?: 1046082.0, iterYearStr)
+                else -> calculateGenericMonthForecast(
+                    monthNameOnly = mName,
+                    monthShort = mShort,
+                    monthNumber = iterMonth + 1,
+                    totalDays = daysInM,
+                    defaultOpening = chainedOpening ?: (txList.lastOrNull()?.resultingBalance ?: 1024582.0),
+                    openingOverride = chainedOpening,
+                    txList = txList,
+                    rate = rate,
+                    settings = settings,
+                    year = iterYearStr
+                )
+            }
+
+            if (interestTxForM == null) {
+                pendingMonths.add(
+                    PendingInterestMonth(
+                        monthName = mName,
+                        monthShort = mShort,
+                        monthNumber = iterMonth + 1,
+                        year = iterYearStr,
+                        lastDayDateStr = "$daysInM $mShort $iterYearStr",
+                        estimatedAmount = forecastForM.totalInterest
+                    )
+                )
+                chainedOpening = forecastForM.closingWithInterest
+            } else {
+                chainedOpening = interestTxForM.resultingBalance
+            }
+
+            iterMonth++
+            if (iterMonth >= 12) {
+                iterMonth = 0
+                iterYear++
+            }
         }
+
+        val prevMonthInterestTx = findInterestTxForMonth(prevMonthShort, prevMonthName, currentMonthShort, txList)
+        val firstPending = pendingMonths.firstOrNull()
+        val effectivePrevLabel = firstPending?.let { "${it.monthName} ${it.year}" } ?: "$prevMonthName $prevYear"
+        val effectivePendingAmount = firstPending?.estimatedAmount ?: (prevMonthInterestTx?.amount ?: 0.0)
 
         return ReminderStatusInfo(
             isEmiPaidThisMonth = emiTx != null,
@@ -1053,14 +1130,15 @@ How can I assist your loan strategy today?
             emiPaidAmount = emiTx?.amount,
             emiDueDay = dueDay,
             emiExpectedAmount = expectedEmi,
-            isInterestLoggedForPreviousMonth = interestTx != null,
-            interestLoggedDate = interestTx?.date,
-            interestLoggedAmount = interestTx?.amount,
-            pendingInterestAmount = pendingInterest,
+            isInterestLoggedForPreviousMonth = pendingMonths.isEmpty(),
+            interestLoggedDate = prevMonthInterestTx?.date,
+            interestLoggedAmount = prevMonthInterestTx?.amount,
+            pendingInterestAmount = effectivePendingAmount,
             currentMonthLabel = "$currentMonthName $detectedYear",
-            previousMonthLabel = "$prevMonthName $prevYear",
+            previousMonthLabel = effectivePrevLabel,
             nextEmiDueDateLabel = "${dueDay}th of $currentMonthName",
-            nextInterestLogDateLabel = "1st of $currentMonthName"
+            nextInterestLogDateLabel = "1st of $currentMonthName",
+            pendingInterestMonths = pendingMonths
         )
     }
 
@@ -1339,6 +1417,9 @@ How can I assist your loan strategy today?
         val octInterestTx = findInterestTxForMonth("Oct", "October", "Nov", txList)
         val hasOctInterest = octInterestTx != null
 
+        val novInterestTx = findInterestTxForMonth("Nov", "November", "Dec", txList)
+        val hasNovInterest = novInterestTx != null
+
         val detectedYear = run {
             val sysYear = Calendar.getInstance().get(Calendar.YEAR).toString()
             val txYear = txList.lastOrNull()?.date?.let { Regex("""\b(20\d\d)\b""").find(it)?.value }
@@ -1347,10 +1428,12 @@ How can I assist your loan strategy today?
 
         val hasAnyOctTx = txList.any { it.date.contains("Oct", ignoreCase = true) }
         val hasAnyNovTx = txList.any { it.date.contains("Nov", ignoreCase = true) }
+        val hasAnyDecTx = txList.any { it.date.contains("Dec", ignoreCase = true) }
         val sysMonth = Calendar.getInstance().get(Calendar.MONTH) // 8=Sep, 9=Oct, 10=Nov, 11=Dec
 
         val effectiveCycle = if (cycleSelection == "AUTO") {
             when {
+                hasNovInterest || hasAnyDecTx || sysMonth >= 11 -> "DEC_JAN"
                 hasOctInterest || hasAnyNovTx || sysMonth >= 10 -> "NOV_DEC"
                 hasSepInterest || hasAnyOctTx || sysMonth >= 9 -> "OCT_NOV"
                 else -> "SEP_OCT"
@@ -1441,6 +1524,61 @@ How can I assist your loan strategy today?
                 )
                 Triple(novForecast, decForecast, info)
             }
+            "DEC_JAN" -> {
+                // December (This Month) & January (Next Month)
+                val monthOpeningTx = txList.firstOrNull { tx ->
+                    (tx.type == TransactionType.OPENING_BALANCE || tx.type == TransactionType.BALANCE_UPDATE) &&
+                    (tx.date.contains("Oct", ignoreCase = true) || tx.date.contains("October", ignoreCase = true))
+                }
+                val lastSepTx = txList.lastOrNull { it.date.contains("Sep", ignoreCase = true) }
+                val sepForecast = calculateSeptemberForecast(txList, rate, settings, detectedYear)
+                val octOpening = monthOpeningTx?.resultingBalance
+                    ?: sepInterestTx?.resultingBalance
+                    ?: (if (lastSepTx != null) lastSepTx.resultingBalance + sepForecast.totalInterest else 1060933.0)
+                val octForecast = calculateOctoberForecast(txList, rate, settings, octOpening, detectedYear)
+
+                val novOpeningTx = txList.firstOrNull { tx ->
+                    (tx.type == TransactionType.OPENING_BALANCE || tx.type == TransactionType.BALANCE_UPDATE) &&
+                    (tx.date.contains("Nov", ignoreCase = true) || tx.date.contains("November", ignoreCase = true))
+                }
+                val novOpening = novOpeningTx?.resultingBalance
+                    ?: octInterestTx?.resultingBalance
+                    ?: octForecast.closingWithInterest
+                val novForecast = calculateNovemberForecast(txList, rate, settings, novOpening, detectedYear)
+
+                val decOpening = novInterestTx?.resultingBalance ?: novForecast.closingWithInterest
+                val decForecast = calculateDecemberForecast(txList, rate, settings, decOpening, detectedYear)
+
+                val decInterestTx = findInterestTxForMonth("Dec", "December", "Jan", txList)
+                val nextYearInt = (detectedYear.toIntOrNull() ?: 2026) + 1
+                val janOpening = decInterestTx?.resultingBalance ?: decForecast.closingWithInterest
+                val janForecast = calculateGenericMonthForecast(
+                    monthNameOnly = "January",
+                    monthShort = "Jan",
+                    monthNumber = 1,
+                    totalDays = 31,
+                    defaultOpening = janOpening,
+                    openingOverride = janOpening,
+                    txList = txList,
+                    rate = rate,
+                    settings = settings,
+                    year = nextYearInt.toString()
+                )
+                val info = ActiveCycleInfo(
+                    activeCycleKey = "DEC_JAN",
+                    selectedCycleKey = cycleSelection,
+                    thisMonthName = "December $detectedYear",
+                    nextMonthName = "January $nextYearInt",
+                    previousMonthName = "November",
+                    isAutoAdvanced = hasNovInterest && cycleSelection == "AUTO",
+                    hasSepInterestLogged = hasSepInterest,
+                    sepInterestAmount = sepAmount,
+                    previousMonthInterestAmount = novInterestTx?.amount ?: novForecast.totalInterest,
+                    isPreviousMonthInterestLogged = hasNovInterest,
+                    bannerMessage = "Active Cycle: December $detectedYear. Current Month: December $detectedYear • Next Month: January $nextYearInt."
+                )
+                Triple(decForecast, janForecast, info)
+            }
             else -> {
                 // September (This Month) & October (Next Month)
                 val sepForecast = calculateSeptemberForecast(txList, rate, settings, detectedYear)
@@ -1482,7 +1620,17 @@ How can I assist your loan strategy today?
         year: String
     ): MonthInterestBreakdown {
         val monthName = "$monthNameOnly $year"
-        val dailyRate = rate / 100.0 / 365.0
+        val yearInt = year.toIntOrNull() ?: 2026
+        val useDateBasedRate = abs(rate - settings.annualRatePercent) < 1e-6
+        fun rateOnDay(day: Int): Double =
+            if (useDateBasedRate) settings.rateForDate(yearInt, monthNumber, day) else rate
+
+        val monthRateChanges = if (useDateBasedRate) {
+            settings.rateChangesInMonth(yearInt, monthNumber, totalDays).associate { it }
+        } else {
+            emptyMap()
+        }
+
         val scheduledEmi = settings.monthlyEmiAmount
         val dueDay = settings.emiDueDayOfMonth.coerceIn(1, min(28, totalDays))
 
@@ -1509,47 +1657,85 @@ How can I assist your loan strategy today?
             }
         }
 
-        // Find all PAYMENT transactions occurring in this month
-        val monthPayments = txList.filter { tx ->
-            tx.type == TransactionType.PAYMENT &&
-            (tx.date.contains(monthShort, ignoreCase = true) || tx.date.contains(monthNameOnly, ignoreCase = true) || tx.note.contains(monthNameOnly, ignoreCase = true))
+        // Find all balance-affecting transactions occurring in this month (PAYMENT, BANK_TRANSFER, BANK_DEDUCTION)
+        val monthBalanceTxs = txList.filter { tx ->
+            (tx.type == TransactionType.PAYMENT ||
+                tx.type == TransactionType.BANK_TRANSFER ||
+                tx.type == TransactionType.BANK_DEDUCTION) &&
+            (tx.date.contains(monthShort, ignoreCase = true) || tx.date.contains(monthNameOnly, ignoreCase = true))
         }
 
-        data class PaymentEvent(val day: Int, val amount: Double, val note: String, val isScheduledEmi: Boolean)
-        val events = mutableListOf<PaymentEvent>()
+        data class BalanceEvent(
+            val day: Int,
+            val delta: Double,
+            val amount: Double,
+            val type: TransactionType,
+            val note: String,
+            val isScheduledEmi: Boolean
+        )
+        val events = mutableListOf<BalanceEvent>()
 
-        for (tx in monthPayments) {
+        for (tx in monthBalanceTxs) {
             val dayMatch = Regex("""\b(\d{1,2})\b""").find(tx.date)
             val day = dayMatch?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, totalDays) ?: dueDay
-            val isEmi = (day in (dueDay - 2)..(dueDay + 2)) && abs(tx.amount - scheduledEmi) < 1.0
-            events.add(PaymentEvent(day = day, amount = tx.amount, note = tx.note.ifBlank { "Payment of ${formatCurrency(tx.amount)}" }, isScheduledEmi = isEmi))
+            val isEmi = tx.type == TransactionType.PAYMENT &&
+                (day in (dueDay - 2)..(dueDay + 2)) &&
+                abs(tx.amount - scheduledEmi) < 1.0
+            val delta = when (tx.type) {
+                TransactionType.BANK_TRANSFER -> tx.amount
+                else -> -tx.amount
+            }
+            events.add(
+                BalanceEvent(
+                    day = day,
+                    delta = delta,
+                    amount = tx.amount,
+                    type = tx.type,
+                    note = tx.note.ifBlank { "${tx.type.displayName} of ${formatCurrency(tx.amount)}" },
+                    isScheduledEmi = isEmi
+                )
+            )
         }
 
         // If no payment was recorded around dueDay, and openingPrincipal > 0, project the scheduled EMI
-        val hasEmiPaidAroundDueDay = events.any { it.day in (dueDay - 2)..(dueDay + 2) }
+        val hasEmiPaidAroundDueDay = events.any {
+            it.type == TransactionType.PAYMENT && it.day in (dueDay - 2)..(dueDay + 2)
+        }
         if (!hasEmiPaidAroundDueDay && openingPrincipal > 0.0) {
-            events.add(PaymentEvent(day = dueDay, amount = scheduledEmi, note = "Scheduled monthly EMI of ${formatCurrency(scheduledEmi)}", isScheduledEmi = true))
+            events.add(
+                BalanceEvent(
+                    day = dueDay,
+                    delta = -scheduledEmi,
+                    amount = scheduledEmi,
+                    type = TransactionType.PAYMENT,
+                    note = "Scheduled monthly EMI of ${formatCurrency(scheduledEmi)}",
+                    isScheduledEmi = true
+                )
+            )
         }
 
         val eventsByDay = events.groupBy { it.day }.toSortedMap()
+        val boundaryDays = (eventsByDay.keys + monthRateChanges.keys).toSortedSet()
         val segments = mutableListOf<InterestSegment>()
         var currentPrincipal = openingPrincipal
         var currentDay = 1
 
-        for ((eventDay, dayEvents) in eventsByDay) {
-            val daysBefore = eventDay - currentDay
+        for (bDay in boundaryDays) {
+            val daysBefore = bDay - currentDay
             if (daysBefore > 0) {
-                val segDaily = currentPrincipal * dailyRate
+                val segRate = rateOnDay(currentDay)
+                val segDailyRate = segRate / 100.0 / 365.0
+                val segDaily = currentPrincipal * segDailyRate
                 val segTotal = segDaily * daysBefore
                 val fromDayStr = "%02d $monthShort".format(currentDay)
-                val toDayStr = "%02d $monthShort".format(eventDay - 1)
+                val toDayStr = "%02d $monthShort".format(bDay - 1)
                 segments.add(
                     InterestSegment(
-                        title = "Segment ${segments.size + 1}: Days %02d to %02d".format(currentDay, eventDay - 1),
-                        datesDesc = "$fromDayStr – $toDayStr ($daysBefore days)",
+                        title = "Segment ${segments.size + 1}: Days %02d to %02d (%.2f%%)".format(currentDay, bDay - 1, segRate),
+                        datesDesc = "$fromDayStr – $toDayStr ($daysBefore days @ ${segRate}%)",
                         days = daysBefore,
                         principal = currentPrincipal,
-                        dailyRatePercent = dailyRate * 100.0,
+                        dailyRatePercent = segDailyRate * 100.0,
                         dailyInterestAmount = segDaily,
                         totalSegmentInterest = segTotal,
                         eventDescription = ""
@@ -1557,54 +1743,76 @@ How can I assist your loan strategy today?
                 )
             }
 
-            val totalDayPayment = dayEvents.sumOf { it.amount }
-            currentPrincipal = max(0.0, currentPrincipal - totalDayPayment)
-            currentDay = eventDay
+            val dayEvents = eventsByDay[bDay].orEmpty()
+            val totalDayDelta = dayEvents.sumOf { it.delta }
+            currentPrincipal = max(0.0, currentPrincipal + totalDayDelta)
+            currentDay = bDay
 
-            val eventDescs = dayEvents.joinToString("; ") { ev ->
-                if (ev.isScheduledEmi) {
-                    "On %02d $monthShort: Scheduled EMI of %s paid".format(eventDay, formatCurrency(ev.amount))
-                } else {
-                    "On %02d $monthShort: Extra payoff of %s paid".format(eventDay, formatCurrency(ev.amount))
+            val descParts = mutableListOf<String>()
+            dayEvents.forEach { ev ->
+                val desc = when {
+                    ev.type == TransactionType.BANK_TRANSFER ->
+                        "On %02d $monthShort: Bank Transfer (+%s)".format(bDay, formatCurrency(ev.amount))
+                    ev.type == TransactionType.BANK_DEDUCTION ->
+                        "On %02d $monthShort: Bank Deduction (-%s)".format(bDay, formatCurrency(ev.amount))
+                    ev.isScheduledEmi ->
+                        "On %02d $monthShort: Scheduled EMI of %s paid".format(bDay, formatCurrency(ev.amount))
+                    else ->
+                        "On %02d $monthShort: Extra payoff of %s paid".format(bDay, formatCurrency(ev.amount))
                 }
+                descParts.add(desc)
             }
-            if (segments.isNotEmpty()) {
+            val newRateOnDay = monthRateChanges[bDay]
+            if (newRateOnDay != null) {
+                val prevRateOnDay = rateOnDay(bDay - 1)
+                val dayFormatted = "%02d".format(bDay)
+                descParts.add("On $dayFormatted $monthShort: Rate changed ${prevRateOnDay}% → ${newRateOnDay}% p.a.")
+            }
+            if (segments.isNotEmpty() && descParts.isNotEmpty()) {
                 val lastIdx = segments.size - 1
-                segments[lastIdx] = segments[lastIdx].copy(eventDescription = eventDescs)
+                segments[lastIdx] = segments[lastIdx].copy(eventDescription = descParts.joinToString("; "))
             }
         }
 
         val remainingDays = totalDays - currentDay + 1
         if (remainingDays > 0) {
-            val segDaily = currentPrincipal * dailyRate
+            val segRate = rateOnDay(currentDay)
+            val segDailyRate = segRate / 100.0 / 365.0
+            val segDaily = currentPrincipal * segDailyRate
             val segTotal = segDaily * remainingDays
             val fromDayStr = "%02d $monthShort".format(currentDay)
             val toDayStr = "%02d $monthShort".format(totalDays)
             segments.add(
                 InterestSegment(
-                    title = "Segment ${segments.size + 1}: Days %02d to %d".format(currentDay, totalDays),
-                    datesDesc = "$fromDayStr – $toDayStr ($remainingDays days)",
+                    title = "Segment ${segments.size + 1}: Days %02d to %d (%.2f%%)".format(currentDay, totalDays, segRate),
+                    datesDesc = "$fromDayStr – $toDayStr ($remainingDays days @ ${segRate}%)",
                     days = remainingDays,
                     principal = currentPrincipal,
-                    dailyRatePercent = dailyRate * 100.0,
+                    dailyRatePercent = segDailyRate * 100.0,
                     dailyInterestAmount = segDaily,
                     totalSegmentInterest = segTotal,
-                    eventDescription = "Principal after repayments: ${formatCurrency(currentPrincipal)}"
+                    eventDescription = "Principal at month-end: ${formatCurrency(currentPrincipal)}"
                 )
             )
         }
 
         val totalInterest = segments.sumOf { it.totalSegmentInterest }
         val closingWithInterest = currentPrincipal + totalInterest
-        val preEmiDays = max(0, dueDay - 1)
-        val postEmiDays = totalDays - preEmiDays
-        val baselineTotal = (openingPrincipal * dailyRate * preEmiDays) + (max(0.0, openingPrincipal - scheduledEmi) * dailyRate * postEmiDays)
+        var baselineTotal = 0.0
+        for (d in 1..totalDays) {
+            val dayBal = if (d < dueDay) openingPrincipal else max(0.0, openingPrincipal - scheduledEmi)
+            baselineTotal += dayBal * (rateOnDay(d) / 100.0 / 365.0)
+        }
         val saved = max(0.0, baselineTotal - totalInterest)
 
         val hasSep27 = events.any { it.day == 27 && it.amount == 100000.0 }
         val summaryNote = when {
-            events.size > 1 -> "${events.size} payments applied in $monthShort • Capitalized Closing: ${formatCurrency(closingWithInterest)}"
-            events.isNotEmpty() -> "1 payment applied in $monthShort • Capitalized Closing: ${formatCurrency(closingWithInterest)}"
+            monthRateChanges.isNotEmpty() -> {
+                val firstSplitDay = monthRateChanges.keys.first()
+                "Rate split: ${rateOnDay(1)}% (1–${firstSplitDay - 1} $monthShort) & ${rateOnDay(totalDays)}% ($firstSplitDay–$totalDays $monthShort) • Closing: ${formatCurrency(closingWithInterest)}"
+            }
+            events.size > 1 -> "${events.size} entries applied in $monthShort • Capitalized Closing: ${formatCurrency(closingWithInterest)}"
+            events.isNotEmpty() -> "1 entry applied in $monthShort • Capitalized Closing: ${formatCurrency(closingWithInterest)}"
             else -> "Opening ${formatCurrency(openingPrincipal)} • Scheduled EMI on %02d $monthShort • Capitalized Closing: ${formatCurrency(closingWithInterest)}".format(dueDay)
         }
 

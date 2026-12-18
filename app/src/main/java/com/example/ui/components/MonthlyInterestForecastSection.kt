@@ -374,7 +374,7 @@ private fun MonthlyInterestHeroCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Daily Reducing Balance • SBI 7.35% p.a.",
+                            text = "Daily Reducing Balance • 7.35% (<15 Oct) → 7.6% (≥15 Oct)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
