@@ -1166,44 +1166,6 @@ fun SettingsSection(
             }
         }
 
-        // Section 4: Valuation Impact Breakdown Guide
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("card_settings_guide"),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            )
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "How Changing EMI Affects Valuations",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                ValuationGuideItem(
-                    title = "1. Live Loan Dashboard",
-                    description = "Recalculates total remaining months, years/months display, and projected debt-free completion date using the exact daily-reducing amortization model."
-                )
-                ValuationGuideItem(
-                    title = "2. Monthly Interest Forecasts",
-                    description = "October and upcoming forecast models automatically apply the new EMI amount on the scheduled debit day, giving accurate cycle interest savings."
-                )
-                ValuationGuideItem(
-                    title = "3. Particular Date Custom Calculator",
-                    description = "Baseline interest comparison seamlessly adopts the new regular installment."
-                )
-                ValuationGuideItem(
-                    title = "4. Persistent Across App Restarts",
-                    description = "Your customized EMI is stored locally so all future valuations reflect your exact financial plan."
-                )
-            }
-        }
-
         // Action Buttons
         Row(
             modifier = Modifier.fillMaxWidth(),

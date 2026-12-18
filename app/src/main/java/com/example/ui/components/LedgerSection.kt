@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -211,9 +213,11 @@ fun LedgerSection(
             }
         }
 
-        // Filter Chips Row
+        // Filter Chips Row (single-line horizontally scrollable)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FilterChip(
@@ -241,7 +245,7 @@ fun LedgerSection(
             FilterChip(
                 selected = currentFilter == LedgerFilter.INTEREST,
                 onClick = { onFilterChange(LedgerFilter.INTEREST) },
-                label = { Text("Interest Debits") },
+                label = { Text("Interest", maxLines = 1, softWrap = false) },
                 shape = RoundedCornerShape(10.dp),
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -252,7 +256,7 @@ fun LedgerSection(
             FilterChip(
                 selected = currentFilter == LedgerFilter.TRANSFERS,
                 onClick = { onFilterChange(LedgerFilter.TRANSFERS) },
-                label = { Text("Transfers") },
+                label = { Text("Transfers", maxLines = 1, softWrap = false) },
                 shape = RoundedCornerShape(10.dp),
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.primary,

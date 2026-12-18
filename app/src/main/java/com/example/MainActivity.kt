@@ -112,14 +112,9 @@ data class AppTab(
 )
 
 val APP_TABS = listOf(
-    AppTab("Dashboard", "Dashboard", Icons.Default.Dashboard, "tab_dashboard"),
-    AppTab("Monthly Interest", "Interest", Icons.Default.CalendarMonth, "tab_monthly_interest"),
-    AppTab("Payoff Simulator", "Simulator", Icons.Default.Calculate, "tab_simulator"),
-    AppTab("Audit & Proof", "Audit", Icons.Default.Verified, "tab_audit"),
-    AppTab("Trend Charts", "Charts", Icons.AutoMirrored.Filled.ShowChart, "tab_charts"),
+    AppTab("Home", "Home", Icons.Default.Dashboard, "tab_dashboard"),
+    AppTab("Interest & What-If", "Interest", Icons.Default.CalendarMonth, "tab_monthly_interest"),
     AppTab("Ledger", "Ledger", Icons.AutoMirrored.Filled.ReceiptLong, "tab_ledger"),
-    AppTab("Executive Report", "Report", Icons.Default.Language, "tab_tailwind_web"),
-    AppTab("AI Advisor", "AI Chat", Icons.Default.Psychology, "tab_ai_advisor"),
     AppTab("Settings", "Settings", Icons.Default.Settings, "tab_settings")
 )
 
@@ -170,9 +165,11 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
 
     // Local synchronous state for 100% reliable tab switching without animation cancel loops
     var activeTabIndex by rememberSaveable { mutableIntStateOf(if (initialTargetTab >= 0) initialTargetTab.coerceIn(0, APP_TABS.lastIndex) else 0) }
+    var showAiAdvisorPage by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(initialTargetTab) {
         if (initialTargetTab >= 0) {
+            showAiAdvisorPage = false
             activeTabIndex = initialTargetTab.coerceIn(0, APP_TABS.lastIndex)
         }
     }
@@ -193,13 +190,18 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
 
     fun navigateToTab(targetIndex: Int) {
         val bounded = targetIndex.coerceIn(0, APP_TABS.lastIndex)
+        showAiAdvisorPage = false
         activeTabIndex = bounded
         viewModel.setTab(bounded)
     }
 
-    // Android back handler: returns to previous tab
-    BackHandler(enabled = activeTabIndex > 0) {
-        navigateToTab(activeTabIndex - 1)
+    // Android back handler: exits AI Advisor or returns to Home tab
+    BackHandler(enabled = showAiAdvisorPage || activeTabIndex > 0) {
+        if (showAiAdvisorPage) {
+            showAiAdvisorPage = false
+        } else {
+            navigateToTab(0)
+        }
     }
 
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
@@ -212,42 +214,33 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    if (activeTabIndex > 0) {
+                    if (showAiAdvisorPage) {
                         IconButton(
-                            onClick = { navigateToTab(activeTabIndex - 1) },
+                            onClick = { showAiAdvisorPage = false },
                             modifier = Modifier.testTag("btn_top_prev")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Previous Section"
+                                contentDescription = "Back"
                             )
                         }
                     }
                 },
                 title = {
                     Text(
-                        text = APP_TABS[activeTabIndex].title,
+                        text = if (showAiAdvisorPage) "AI Loan Advisor" else APP_TABS[activeTabIndex].title,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                 },
                 actions = {
                     IconButton(
-                        onClick = { navigateToTab(7) },
+                        onClick = { showAiAdvisorPage = !showAiAdvisorPage },
                         modifier = Modifier.testTag("btn_top_ai_advisor")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Psychology,
                             contentDescription = "Ask AI Loan Advisor"
-                        )
-                    }
-                    IconButton(
-                        onClick = { navigateToTab(8) },
-                        modifier = Modifier.testTag("btn_top_settings")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Loan & Valuation Settings"
                         )
                     }
                     IconButton(
@@ -313,7 +306,7 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
             }
         },
         floatingActionButton = {
-            if (activeTabIndex != 6 && activeTabIndex != 7 && activeTabIndex != 8) {
+            if (!showAiAdvisorPage && activeTabIndex != 3) {
                 ExtendedFloatingActionButton(
                     onClick = { showAddDialog = true },
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
@@ -331,59 +324,25 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Modern Scrollable Tab Bar
-            ScrollableTabRow(
-                selectedTabIndex = activeTabIndex,
-                modifier = Modifier.fillMaxWidth(),
-                containerColor = MaterialTheme.colorScheme.surface,
-                edgePadding = 16.dp,
-                indicator = { tabPositions ->
-                    TabRowDefaults.SecondaryIndicator(
-                        Modifier.tabIndicatorOffset(tabPositions[activeTabIndex]),
-                        color = MaterialTheme.colorScheme.primary,
-                        height = 3.dp
-                    )
-                }
-            ) {
-                APP_TABS.forEachIndexed { index, tab ->
-                    val isSelected = activeTabIndex == index
-                    Tab(
-                        selected = isSelected,
-                        onClick = { navigateToTab(index) },
-                        icon = {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        text = {
-                            Text(
-                                text = if (index == 5) "${tab.title} (${transactions.size})" else tab.title,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 12.sp,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        modifier = Modifier.testTag(tab.testTag)
-                    )
-                }
-            }
-
-            // Tab Content with Direct Rendering (Zero animation lockups, instantaneous responsiveness)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .weight(1f)
             ) {
-                when (activeTabIndex) {
+                if (showAiAdvisorPage) {
+                    AiAdvisorSection(
+                        viewModel = viewModel,
+                        dashboardSummary = dashboardSummary,
+                        loanSettings = loanSettings,
+                        thisMonthForecast = thisMonthForecast
+                    )
+                } else when (activeTabIndex) {
                     0 -> {
-                        // Feature 1: Live Loan Dashboard
+                        // Home / Dashboard
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(bottom = 16.dp)
+                                .padding(bottom = 80.dp)
                         ) {
                             item {
                                 DashboardSection(
@@ -391,32 +350,24 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
                                     reminderStatus = reminderStatusInfo,
                                     onUseInSimulator = { amount ->
                                         viewModel.applyCurrentOutstandingToSimulator(amount)
-                                        navigateToTab(2)
+                                        navigateToTab(1)
                                     },
                                     onLogTransaction = { showAddDialog = true },
                                     onLogEmiPaid = { viewModel.logCurrentEmiPayment() },
                                     onLogPreviousMonthInterest = { viewModel.logPreviousMonthInterest() },
                                     onLogPendingInterest = { pending -> viewModel.logPendingMonthInterest(pending) },
-                                    onConfigureSettings = { navigateToTab(8) },
-                                    onAskAiAdvisor = { navigateToTab(7) }
-                                )
-                            }
-                            item {
-                                NextTabNavigationCard(
-                                    currentTab = "Dashboard",
-                                    nextTabName = "Monthly Interest",
-                                    nextTabDesc = "Detailed interest breakdown for Sep & Oct with 10th & 27th payoffs",
-                                    onNextClick = { navigateToTab(1) }
+                                    onConfigureSettings = { navigateToTab(3) },
+                                    onAskAiAdvisor = { showAiAdvisorPage = true }
                                 )
                             }
                         }
                     }
                     1 -> {
-                        // Feature 2: Dedicated Monthly Interest Breakdown (This & Next Month)
+                        // Interest & What-If (Monthly Interest + Simulator + Trend Charts)
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(bottom = 16.dp)
+                                .padding(bottom = 80.dp)
                         ) {
                             item {
                                 MonthlyInterestForecastSection(
@@ -431,27 +382,10 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
                                     onCustomAmountChange = { viewModel.updateParticularDateAmount(it) },
                                     onToggleIncludeTenthDay = { viewModel.toggleParticularDateTenthDay(it) },
                                     onLogCustomPayment = { note -> viewModel.logCustomParticularDatePayment(note) },
-                                    onNavigateToSimulator = { navigateToTab(2) },
+                                    onNavigateToSimulator = {},
                                     onLogSepInterest = { viewModel.logPreviousMonthInterest() }
                                 )
                             }
-                            item {
-                                NextTabNavigationCard(
-                                    currentTab = "Monthly Interest",
-                                    nextTabName = "Payoff Simulator",
-                                    nextTabDesc = "Calculate daily reducing interest & part-payment scenarios",
-                                    onNextClick = { navigateToTab(2) }
-                                )
-                            }
-                        }
-                    }
-                    2 -> {
-                        // Feature 3: Interactive Payoff & Prepayment Simulator
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = 16.dp)
-                        ) {
                             item {
                                 WhatIfSimulatorSection(
                                     state = simulatorState,
@@ -468,61 +402,16 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
                                 )
                             }
                             item {
-                                NextTabNavigationCard(
-                                    currentTab = "Payoff Simulator",
-                                    nextTabName = "Audit & Proof",
-                                    nextTabDesc = "Examine cycle-by-cycle exact reconciliation against SBI statements",
-                                    onNextClick = { navigateToTab(3) }
-                                )
-                            }
-                        }
-                    }
-                    3 -> {
-                        // Feature 4: Mathematical Audit & Bank Reconciliation
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = 16.dp)
-                        ) {
-                            item {
-                                AuditReconciliationSection()
-                            }
-                            item {
-                                NextTabNavigationCard(
-                                    currentTab = "Audit & Proof",
-                                    nextTabName = "Trend Charts",
-                                    nextTabDesc = "Visualize monthly interest drops and balance compression curves",
-                                    onNextClick = { navigateToTab(4) }
-                                )
-                            }
-                        }
-                    }
-                    4 -> {
-                        // Feature 5: Interactive Trend Charts & Analytics
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = 16.dp)
-                        ) {
-                            item {
                                 InterestTrendChartSection(transactions = transactions)
                             }
-                            item {
-                                NextTabNavigationCard(
-                                    currentTab = "Trend Charts",
-                                    nextTabName = "Transaction Ledger",
-                                    nextTabDesc = "Review and log repayment records and interest charges",
-                                    onNextClick = { navigateToTab(5) }
-                                )
-                            }
                         }
                     }
-                    5 -> {
-                        // Feature 6: Chronological Transaction Ledger
+                    2 -> {
+                        // Chronological Transaction Ledger
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(bottom = 16.dp)
+                                .padding(bottom = 80.dp)
                         ) {
                             item {
                                 LedgerSection(
@@ -535,66 +424,14 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
                                     onLogPendingInterest = { pending -> viewModel.logPendingMonthInterest(pending) }
                                 )
                             }
-                            item {
-                                NextTabNavigationCard(
-                                    currentTab = "Transaction Ledger",
-                                    nextTabName = "Executive Report",
-                                    nextTabDesc = "View the responsive executive summary & feature breakdown",
-                                    onNextClick = { navigateToTab(6) }
-                                )
-                            }
                         }
                     }
-                    6 -> {
-                        // Feature 7: Executive Financial Report & Overview
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                            ) {
-                                TailwindWebView(
-                                    onNavigateToNativeTab = { targetTab -> navigateToTab(targetTab) },
-                                    loanViewModel = viewModel
-                                )
-                            }
-                            NextTabNavigationCard(
-                                currentTab = "Executive Report",
-                                nextTabName = "AI Loan Advisor",
-                                nextTabDesc = "Ask doubts with your live balance & daily reducing math",
-                                onNextClick = { navigateToTab(7) }
-                            )
-                        }
-                    }
-                    7 -> {
-                        // Feature 8: AI Loan Advisor & Financial Chat
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                            ) {
-                                AiAdvisorSection(
-                                    viewModel = viewModel,
-                                    dashboardSummary = dashboardSummary,
-                                    loanSettings = loanSettings,
-                                    thisMonthForecast = thisMonthForecast
-                                )
-                            }
-                            NextTabNavigationCard(
-                                currentTab = "AI Loan Advisor",
-                                nextTabName = "Valuation & EMI Settings",
-                                nextTabDesc = "Configure regular monthly EMI, annual rate, and due dates",
-                                onNextClick = { navigateToTab(8) }
-                            )
-                        }
-                    }
-                    8 -> {
-                        // Feature 9: Loan Valuation & EMI Settings
+                    3 -> {
+                        // Valuation, Rate Schedule & Reminders Settings
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(bottom = 16.dp)
+                                .padding(bottom = 24.dp)
                         ) {
                             item {
                                 SettingsSection(
@@ -616,14 +453,6 @@ fun LoanAppScreen(viewModel: LoanViewModel, initialTargetTab: Int = -1) {
                                     onNavigateToDashboard = {
                                         navigateToTab(0)
                                     }
-                                )
-                            }
-                            item {
-                                NextTabNavigationCard(
-                                    currentTab = "Valuation & EMI Settings",
-                                    nextTabName = "Live Loan Dashboard",
-                                    nextTabDesc = "Inspect updated payoff timeline, months, and debt-free target",
-                                    onNextClick = { navigateToTab(0) }
                                 )
                             }
                         }

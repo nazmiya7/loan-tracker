@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -183,19 +184,53 @@ class ExampleRobolectricTest {
         org.junit.Assert.assertTrue("Total lifetime interest saved should be positive", simResult.totalLifetimeInterestSaved > 0.0)
         org.junit.Assert.assertTrue("Tenure months saved should be positive", simResult.monthsSaved > 0)
         org.junit.Assert.assertTrue(simResult.prepaidPayoffDateText.isNotBlank())
+
+        // Verify simulator Dec 2026 calculation with ₹1L on 23 Dec 2026 matches 6,597.65
+        val decSim = vm.calculateSimulator(
+            com.example.ui.SimulatorState(
+                principalInput = "1010379",
+                annualRatePercent = 8.1,
+                extraPaymentInput = "100000",
+                daysInMonth = 31,
+                regularMonthlyPaymentInput = "21500",
+                plannedDateText = "23 Dec 2026",
+                plannedDaysOffset = 5
+            ),
+            com.example.data.SampleData.initialTransactions
+        )
+        assertEquals(6797.37, decSim.currentMonthInterestBaseline, 0.5)
+        assertEquals(6597.65, decSim.currentMonthInterestWithPrepayment, 0.5)
+        assertEquals(199.73, decSim.currentMonthInterestSaved, 0.5)
     }
 
     @Test
     fun verifyParticularDateAccrualCalculation() {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
         val vm = com.example.ui.LoanViewModel(app)
-        vm.updateParticularDateDay(15)
-        vm.updateParticularDateMonth(0)
+        val settings = com.example.data.LoanSettings()
+        val txList = com.example.data.SampleData.initialTransactions
+        val (decForecast, janForecast, _) = vm.calculateCyclePair(txList, settings.annualRatePercent, settings, "AUTO")
 
-        val result = vm.particularDateResult.value
+        val custom = com.example.ui.ParticularDateCustomState(
+            selectedMonthOption = 0, // December 2026 (This Month)
+            dayOfMonth = 23,
+            amountInput = "100000",
+            includeTenthDayPayoff = true
+        )
+        val result = vm.calculateParticularDateCustom(
+            custom = custom,
+            thisMonth = decForecast,
+            nextMonth = janForecast,
+            rate = settings.annualRatePercent,
+            settings = settings
+        )
         org.junit.Assert.assertNotNull(result)
-        org.junit.Assert.assertTrue(result.newTotalInterest > 0.0)
-        org.junit.Assert.assertTrue(result.totalDays in 28..31)
+        // Exact Dec 2026 with ₹1L on 23 Dec: 9d@7.6% + 5d@7.6% + 8d@8.1% + 9d@8.1% = 6,597.65
+        assertEquals(6597.65, result.newTotalInterest, 0.5)
+        assertEquals(6797.37, result.baselineInterest, 0.5)
+        assertEquals(199.73, result.interestSavedInMonth, 0.5)
+        assertEquals(910379.0, result.endingPrincipal, 1.0)
+        assertEquals(4, result.segments.size)
     }
 
     @Test

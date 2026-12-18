@@ -153,6 +153,24 @@ class LoanRepository(private val dao: TransactionDao) {
                 dao.insertAll(missingShared.map { it.copy(id = 0) })
                 recalculateBalances()
             }
+
+            // Fix stale Nov 2026 interest (₹6,229) from older version -> ₹7,297
+            val afterInsertList = if (missingShared.isNotEmpty()) dao.getAllList() else currentList
+            val staleNovInterest = afterInsertList.firstOrNull {
+                it.type == TransactionType.INTEREST_CHARGED &&
+                    it.date.contains("Nov", ignoreCase = true) &&
+                    it.date.contains("2026") &&
+                    kotlin.math.abs(it.amount - 6229.0) < 2.0
+            }
+            if (staleNovInterest != null) {
+                dao.update(
+                    staleNovInterest.copy(
+                        amount = 7297.0,
+                        note = "November Month-End Interest charged (7.6% p.a., incl. 4 days at ₹20,52,630)"
+                    )
+                )
+                recalculateBalances()
+            }
         }
     }
 }

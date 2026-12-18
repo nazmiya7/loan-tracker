@@ -1142,7 +1142,7 @@ How can I assist your loan strategy today?
         )
     }
 
-    private fun calculateSimulator(sim: SimulatorState, txList: List<LoanTransaction>): SimulatorResult {
+    internal fun calculateSimulator(sim: SimulatorState, txList: List<LoanTransaction>): SimulatorResult {
         val latestBalance = txList.lastOrNull()?.resultingBalance ?: 1017937.0
         val principal = sim.principalInput.toDoubleOrNull() ?: latestBalance
         val extra = sim.extraPaymentInput.toDoubleOrNull() ?: 0.0
@@ -1211,7 +1211,8 @@ How can I assist your loan strategy today?
         }
         val isEmiPaidThisMonth = emiTxThisMonth != null
 
-        val emiDay = 10
+        val settings = _loanSettings.value
+        val emiDay = settings.emiDueDayOfMonth.coerceIn(1, 28)
         val curPart1Days = max(1, emiDay - 1)
         val curPart2Days = max(1, curMonthDays - curPart1Days)
 
@@ -1227,15 +1228,40 @@ How can I assist your loan strategy today?
             curBalAfterEmi = max(0.0, principal - regularEmi)
         }
 
-        val currentMonthBaseline = (curBalBeforeEmi * dailyRate * curPart1Days) +
-                (curBalAfterEmi * dailyRate * curPart2Days)
+        val curYear = Regex("""\b(20\d\d)\b""").find(latestTxDate)?.value?.toIntOrNull()
+            ?: curCal.get(Calendar.YEAR)
+        val curMonthNumber = activeMonthIndex + 1
+        val useDateBasedRate = abs(rate - settings.annualRatePercent) < 1e-6
 
-        val currentMonthSaved = if (extra > 0 && daysUntilPlanned <= curMonthDays) {
-            val remainingDaysCurrent = max(0, curMonthDays - daysUntilPlanned + 1)
-            extra * dailyRate * remainingDaysCurrent
-        } else {
-            0.0
+        var currentMonthBaseline = 0.0
+        for (d in 1..curMonthDays) {
+            val dayBal = if (d < emiDay) curBalBeforeEmi else curBalAfterEmi
+            val dayRate = if (useDateBasedRate) settings.rateForDate(curYear, curMonthNumber, d) else rate
+            currentMonthBaseline += dayBal * (dayRate / 100.0 / 365.0)
         }
+
+        val plannedTriple = LoanSettings.parseDateTriple(sim.plannedDateText)
+        val plannedDayInCurMonth: Int? = if (plannedTriple != null && plannedTriple.second == curMonthNumber && plannedTriple.first == curYear) {
+            plannedTriple.third.coerceIn(1, curMonthDays)
+        } else if (daysUntilPlanned <= curMonthDays) {
+            val targetCal = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, daysUntilPlanned) }
+            if (targetCal.get(Calendar.MONTH) == activeMonthIndex) {
+                targetCal.get(Calendar.DAY_OF_MONTH).coerceIn(1, curMonthDays)
+            } else {
+                daysUntilPlanned.coerceIn(1, curMonthDays)
+            }
+        } else {
+            null
+        }
+
+        var currentMonthSaved = 0.0
+        if (extra > 0 && plannedDayInCurMonth != null) {
+            for (d in plannedDayInCurMonth..curMonthDays) {
+                val dayRate = if (useDateBasedRate) settings.rateForDate(curYear, curMonthNumber, d) else rate
+                currentMonthSaved += extra * (dayRate / 100.0 / 365.0)
+            }
+        }
+        currentMonthSaved = min(currentMonthBaseline, currentMonthSaved)
         val currentMonthWithPrepay = max(0.0, currentMonthBaseline - currentMonthSaved)
         val actualSepInterestWithLastPayoff = currentMonthWithPrepay
         val oldSepBaselineWithoutSep27 = currentMonthBaseline
@@ -1916,20 +1942,31 @@ How can I assist your loan strategy today?
         )
     }
 
-    private fun calculateParticularDateCustom(
+    private fun parseMonthNumberFromName(monthName: String): Pair<Int, Int> {
+        val fullMonthNames = listOf(
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December"
+        )
+        val mIdx = fullMonthNames.indexOfFirst { monthName.contains(it, ignoreCase = true) }
+        val monthNumber = if (mIdx >= 0) mIdx + 1 else 12
+        val yearInt = Regex("""\b(20\d\d)\b""").find(monthName)?.value?.toIntOrNull() ?: 2026
+        return monthNumber to yearInt
+    }
+
+    internal fun calculateParticularDateCustom(
         custom: ParticularDateCustomState,
         thisMonth: MonthInterestBreakdown,
         nextMonth: MonthInterestBreakdown,
         rate: Double,
         settings: LoanSettings = loanPreferences.loadSettings()
     ): ParticularDateCalculation {
-        val dailyRate = rate / 100.0 / 365.0
         val isThisMonth = custom.selectedMonthOption == 0
         val selectedForecast = if (isThisMonth) thisMonth else nextMonth
         val monthName = "${selectedForecast.monthName} (${if (isThisMonth) "This Month" else "Next Month"})"
+        val (monthNumber, yearInt) = parseMonthNumberFromName(selectedForecast.monthName)
         val totalDays = selectedForecast.totalDays
         val baseOpeningPrincipal = selectedForecast.openingPrincipal
-        val dueDay = settings.emiDueDayOfMonth.coerceIn(1, 28)
+        val dueDay = settings.emiDueDayOfMonth.coerceIn(1, min(28, totalDays))
         val payDay = custom.dayOfMonth.coerceIn(1, totalDays)
         val payAmount = custom.amountInput.toDoubleOrNull() ?: 100000.0
         val includeTenth = custom.includeTenthDayPayoff
@@ -1942,191 +1979,94 @@ How can I assist your loan strategy today?
             }
         } else 0.0
 
-        val segments = mutableListOf<InterestSegment>()
-        var currentBalance = baseOpeningPrincipal
+        val useDateBasedRate = abs(rate - settings.annualRatePercent) < 1e-6
+        fun rateOnDay(day: Int): Double =
+            if (useDateBasedRate) settings.rateForDate(yearInt, monthNumber, day) else rate
 
-        val preEmiDays = max(0, dueDay - 1)
-        val postEmiDays = totalDays - preEmiDays
-
-        // Baseline interest
-        val baselineInterest: Double
-        if (includeTenth) {
-            val basePart1 = baseOpeningPrincipal * dailyRate * preEmiDays.toDouble()
-            val basePart2 = max(0.0, baseOpeningPrincipal - tenthAmount) * dailyRate * postEmiDays.toDouble()
-            baselineInterest = basePart1 + basePart2
-        } else {
-            baselineInterest = baseOpeningPrincipal * dailyRate * totalDays.toDouble()
+        // Baseline interest (day-by-day with date-based rate schedule)
+        var baselineInterest = 0.0
+        for (d in 1..totalDays) {
+            val bal = if (includeTenth && d >= dueDay) {
+                max(0.0, baseOpeningPrincipal - tenthAmount)
+            } else {
+                baseOpeningPrincipal
+            }
+            baselineInterest += bal * (rateOnDay(d) / 100.0 / 365.0)
         }
 
-        if (payDay < dueDay && includeTenth) {
-            val d1 = max(0, payDay - 1)
-            if (d1 > 0) {
-                val tot1 = currentBalance * dailyRate * d1
-                segments.add(
-                    InterestSegment(
-                        title = "Segment 1: Days 1 to ${payDay - 1}",
-                        datesDesc = "Days 1 to ${payDay - 1} ($d1 days)",
-                        days = d1,
-                        principal = currentBalance,
-                        dailyRatePercent = dailyRate * 100.0,
-                        dailyInterestAmount = currentBalance * dailyRate,
-                        totalSegmentInterest = tot1,
-                        eventDescription = "On Day $payDay: Custom payoff of ${formatCurrency(payAmount)} paid"
-                    )
-                )
-            }
-            currentBalance = max(0.0, currentBalance - payAmount)
+        // Balance events (Scheduled EMI + Custom Payoff)
+        val eventsByDay = sortedMapOf<Int, MutableList<Pair<String, Double>>>()
+        if (includeTenth) {
+            eventsByDay.getOrPut(dueDay) { mutableListOf() }
+                .add("Scheduled ${dueDay}th EMI of ${formatCurrency(tenthAmount)} paid" to tenthAmount)
+        }
+        eventsByDay.getOrPut(payDay) { mutableListOf() }
+            .add("Custom payoff of ${formatCurrency(payAmount)} paid" to payAmount)
 
-            val d2 = max(0, dueDay - payDay)
-            if (d2 > 0) {
-                val tot2 = currentBalance * dailyRate * d2
-                segments.add(
-                    InterestSegment(
-                        title = "Segment ${segments.size + 1}: Days $payDay to ${dueDay - 1}",
-                        datesDesc = "Days $payDay to ${dueDay - 1} ($d2 days)",
-                        days = d2,
-                        principal = currentBalance,
-                        dailyRatePercent = dailyRate * 100.0,
-                        dailyInterestAmount = currentBalance * dailyRate,
-                        totalSegmentInterest = tot2,
-                        eventDescription = "On Day $dueDay: Scheduled payoff of ${formatCurrency(tenthAmount)} paid"
-                    )
-                )
-            }
-            currentBalance = max(0.0, currentBalance - tenthAmount)
-
-            val d3 = totalDays - dueDay + 1
-            if (d3 > 0) {
-                val tot3 = currentBalance * dailyRate * d3
-                segments.add(
-                    InterestSegment(
-                        title = "Segment ${segments.size + 1}: Days $dueDay to $totalDays",
-                        datesDesc = "Days $dueDay to $totalDays ($d3 days)",
-                        days = d3,
-                        principal = currentBalance,
-                        dailyRatePercent = dailyRate * 100.0,
-                        dailyInterestAmount = currentBalance * dailyRate,
-                        totalSegmentInterest = tot3,
-                        eventDescription = "Month-end closing balance: ${formatCurrency(currentBalance)}"
-                    )
-                )
-            }
-        } else if (payDay == dueDay && includeTenth) {
-            val d1 = max(0, dueDay - 1)
-            if (d1 > 0) {
-                val tot1 = currentBalance * dailyRate * d1
-                segments.add(
-                    InterestSegment(
-                        title = "Segment 1: Days 1 to ${dueDay - 1}",
-                        datesDesc = "Days 1 to ${dueDay - 1} ($d1 days)",
-                        days = d1,
-                        principal = currentBalance,
-                        dailyRatePercent = dailyRate * 100.0,
-                        dailyInterestAmount = currentBalance * dailyRate,
-                        totalSegmentInterest = tot1,
-                        eventDescription = "On Day $dueDay: Scheduled payoff (${formatCurrency(tenthAmount)}) + Custom payoff (${formatCurrency(payAmount)})"
-                    )
-                )
-            }
-            currentBalance = max(0.0, currentBalance - tenthAmount - payAmount)
-            val d2 = totalDays - dueDay + 1
-            if (d2 > 0) {
-                val tot2 = currentBalance * dailyRate * d2
-                segments.add(
-                    InterestSegment(
-                        title = "Segment ${segments.size + 1}: Days $dueDay to $totalDays",
-                        datesDesc = "Days $dueDay to $totalDays ($d2 days)",
-                        days = d2,
-                        principal = currentBalance,
-                        dailyRatePercent = dailyRate * 100.0,
-                        dailyInterestAmount = currentBalance * dailyRate,
-                        totalSegmentInterest = tot2,
-                        eventDescription = "Month-end closing balance: ${formatCurrency(currentBalance)}"
-                    )
-                )
-            }
-        } else if (includeTenth) {
-            val d1 = max(0, dueDay - 1)
-            if (d1 > 0) {
-                val tot1 = currentBalance * dailyRate * d1
-                segments.add(
-                    InterestSegment(
-                        title = "Segment 1: Days 1 to ${dueDay - 1}",
-                        datesDesc = "Days 1 to ${dueDay - 1} ($d1 days)",
-                        days = d1,
-                        principal = currentBalance,
-                        dailyRatePercent = dailyRate * 100.0,
-                        dailyInterestAmount = currentBalance * dailyRate,
-                        totalSegmentInterest = tot1,
-                        eventDescription = "On Day $dueDay: Scheduled ${dueDay}th payoff of ${formatCurrency(tenthAmount)} paid"
-                    )
-                )
-            }
-            currentBalance = max(0.0, currentBalance - tenthAmount)
-
-            val d2 = max(0, payDay - dueDay)
-            if (d2 > 0) {
-                val tot2 = currentBalance * dailyRate * d2
-                segments.add(
-                    InterestSegment(
-                        title = "Segment 2: Days $dueDay to ${payDay - 1}",
-                        datesDesc = "Days $dueDay to ${payDay - 1} ($d2 days)",
-                        days = d2,
-                        principal = currentBalance,
-                        dailyRatePercent = dailyRate * 100.0,
-                        dailyInterestAmount = currentBalance * dailyRate,
-                        totalSegmentInterest = tot2,
-                        eventDescription = "On Day $payDay: Custom payoff of ${formatCurrency(payAmount)} paid"
-                    )
-                )
-            }
-            currentBalance = max(0.0, currentBalance - payAmount)
-
-            val d3 = totalDays - payDay + 1
-            if (d3 > 0) {
-                val tot3 = currentBalance * dailyRate * d3
-                segments.add(
-                    InterestSegment(
-                        title = "Segment 3: Days $payDay to $totalDays",
-                        datesDesc = "Days $payDay to $totalDays ($d3 days)",
-                        days = d3,
-                        principal = currentBalance,
-                        dailyRatePercent = dailyRate * 100.0,
-                        dailyInterestAmount = currentBalance * dailyRate,
-                        totalSegmentInterest = tot3,
-                        eventDescription = "Month-end closing balance: ${formatCurrency(currentBalance)}"
-                    )
-                )
-            }
+        val monthRateChanges = if (useDateBasedRate) {
+            settings.rateChangesInMonth(yearInt, monthNumber, totalDays).associate { it }
         } else {
-            val d1 = max(0, payDay - 1)
-            if (d1 > 0) {
-                val tot1 = currentBalance * dailyRate * d1
+            emptyMap()
+        }
+        val boundaryDays = (eventsByDay.keys + monthRateChanges.keys).toSortedSet()
+
+        val segments = mutableListOf<InterestSegment>()
+        var currentBalance = baseOpeningPrincipal
+        var currentDay = 1
+
+        for (bDay in boundaryDays) {
+            val daysBefore = bDay - currentDay
+            if (daysBefore > 0) {
+                val segRate = rateOnDay(currentDay)
+                val segDailyRate = segRate / 100.0 / 365.0
+                val segDaily = currentBalance * segDailyRate
+                val segTotal = segDaily * daysBefore
                 segments.add(
                     InterestSegment(
-                        title = "Segment 1: Days 1 to ${payDay - 1}",
-                        datesDesc = "Days 1 to ${payDay - 1} ($d1 days)",
-                        days = d1,
+                        title = "Segment ${segments.size + 1}: Days $currentDay to ${bDay - 1} (${segRate}%)",
+                        datesDesc = "Days $currentDay to ${bDay - 1} ($daysBefore days @ ${segRate}%)",
+                        days = daysBefore,
                         principal = currentBalance,
-                        dailyRatePercent = dailyRate * 100.0,
-                        dailyInterestAmount = currentBalance * dailyRate,
-                        totalSegmentInterest = tot1,
-                        eventDescription = "On Day $payDay: Custom payoff of ${formatCurrency(payAmount)} paid"
+                        dailyRatePercent = segDailyRate * 100.0,
+                        dailyInterestAmount = segDaily,
+                        totalSegmentInterest = segTotal,
+                        eventDescription = ""
                     )
                 )
             }
-            currentBalance = max(0.0, currentBalance - payAmount)
-            val d2 = totalDays - payDay + 1
-            val tot2 = currentBalance * dailyRate * d2
+
+            val dayEvents = eventsByDay[bDay].orEmpty()
+            val totalDayPay = dayEvents.sumOf { it.second }
+            currentBalance = max(0.0, currentBalance - totalDayPay)
+            currentDay = bDay
+
+            val descParts = mutableListOf<String>()
+            dayEvents.forEach { (label, _) -> descParts.add("On Day $bDay: $label") }
+            val newRate = monthRateChanges[bDay]
+            if (newRate != null) {
+                descParts.add("On Day $bDay: Rate changed ${rateOnDay(bDay - 1)}% → ${newRate}% p.a.")
+            }
+            if (segments.isNotEmpty() && descParts.isNotEmpty()) {
+                val lastIdx = segments.size - 1
+                segments[lastIdx] = segments[lastIdx].copy(eventDescription = descParts.joinToString("; "))
+            }
+        }
+
+        val remainingDays = totalDays - currentDay + 1
+        if (remainingDays > 0) {
+            val segRate = rateOnDay(currentDay)
+            val segDailyRate = segRate / 100.0 / 365.0
+            val segDaily = currentBalance * segDailyRate
+            val segTotal = segDaily * remainingDays
             segments.add(
                 InterestSegment(
-                    title = "Segment 2: Days $payDay to $totalDays",
-                    datesDesc = "Days $payDay to $totalDays ($d2 days)",
-                    days = d2,
+                    title = "Segment ${segments.size + 1}: Days $currentDay to $totalDays (${segRate}%)",
+                    datesDesc = "Days $currentDay to $totalDays ($remainingDays days @ ${segRate}%)",
+                    days = remainingDays,
                     principal = currentBalance,
-                    dailyRatePercent = dailyRate * 100.0,
-                    dailyInterestAmount = currentBalance * dailyRate,
-                    totalSegmentInterest = tot2,
+                    dailyRatePercent = segDailyRate * 100.0,
+                    dailyInterestAmount = segDaily,
+                    totalSegmentInterest = segTotal,
                     eventDescription = "Month-end closing balance: ${formatCurrency(currentBalance)}"
                 )
             )
@@ -2134,7 +2074,8 @@ How can I assist your loan strategy today?
 
         val newTotalInterest = segments.sumOf { it.totalSegmentInterest }
         val interestSavedInMonth = max(0.0, baselineInterest - newTotalInterest)
-        val permanentDailySaving = payAmount * dailyRate
+        val endDailyRate = rateOnDay(totalDays) / 100.0 / 365.0
+        val permanentDailySaving = payAmount * endDailyRate
 
         return ParticularDateCalculation(
             targetMonthName = monthName,
