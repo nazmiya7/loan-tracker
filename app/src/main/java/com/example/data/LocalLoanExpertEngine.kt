@@ -10,9 +10,17 @@ object LocalLoanExpertEngine {
         val q = question.lowercase(Locale.ROOT).trim()
 
         return when {
-            // Prepayment questions
-            q.contains("prepay") || q.contains("extra") || q.contains("part payment") || q.contains("lump sum") || q.contains("50000") || q.contains("50,000") || q.contains("100000") || q.contains("1,00,000") -> {
+            // Prepayment questions (including "1 lakh", "1 lac", "50k", "pay 1L", etc.)
+            q.contains("prepay") || q.contains("extra") || q.contains("part payment") || q.contains("lump sum") ||
+                q.contains("50000") || q.contains("50,000") || q.contains("100000") || q.contains("1,00,000") ||
+                Regex("""\b\d+\s*(?:lakh|lac|k|l)\b""", RegexOption.IGNORE_CASE).containsMatchIn(q) -> {
                 handlePrepaymentQuery(question, context)
+            }
+
+            // This month / December interest queries
+            q.contains("this month") || q.contains("december") || q.contains("dec 31") || q.contains("31 dec") ||
+                (q.contains("interest") && (q.contains("how much") || q.contains("what is") || q.contains("current") || q.contains("rate"))) -> {
+                handleThisMonthInterestQuery(context)
             }
 
             // Daily reducing / interest calculation proof
@@ -20,8 +28,9 @@ object LocalLoanExpertEngine {
                 handleDailyCalculationQuery(context)
             }
 
-            // Loan health & general status
-            q.contains("status") || q.contains("health") || q.contains("analyze") || q.contains("summary") || q.contains("overview") -> {
+            // Loan health, balance, outstanding & general status
+            q.contains("status") || q.contains("health") || q.contains("analyze") || q.contains("summary") || q.contains("overview") ||
+                q.contains("outstanding") || q.contains("balance") -> {
                 handleLoanHealthQuery(context)
             }
 
@@ -46,22 +55,37 @@ object LocalLoanExpertEngine {
         }
     }
 
+    private fun handleThisMonthInterestQuery(context: LoanLiveContext): String {
+        val estClosing = context.currentOutstandingPrincipal + context.thisMonthEstimatedInterest
+        return """
+### 📅 This Month Interest & Live Rate Summary
+
+Based on your live ledger and date-based rate schedule:
+- **Current Outstanding Principal:** **₹${formatCurrency(context.currentOutstandingPrincipal)}**
+- **Active Annual Rate:** **${context.annualRatePercent}% p.a.** (Daily interest today: **₹${String.format(Locale.US, "%.2f", context.dailyInterestToday)}/day**)
+- **Estimated This Month Interest:** **₹${String.format(Locale.US, "%.2f", context.thisMonthEstimatedInterest)}** (~₹${formatCurrency(context.thisMonthEstimatedInterest)})
+- **Projected Month-End Balance:** **₹${formatCurrency(estClosing)}**
+
+💡 *Note: Any mid-month rate change (e.g. 7.6% → 8.1% from 15 Dec) or prepayment automatically splits the daily-reducing calculation on that exact date.*
+        """.trimIndent()
+    }
+
     private fun handlePrepaymentQuery(rawQuery: String, context: LoanLiveContext): String {
-        // Extract amount if user typed one, e.g., 50000, 100000, 25000
-        val regex = Regex("""(?i)(?:₹|rs\.?|inr)?\s*([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)\s*(?:k|thousand|lakh|lac)?""")
+        // Extract amount if user typed one, e.g., 50000, 100000, 50k, 1 lakh, 1L
+        val regex = Regex("""(?i)(?:₹|rs\.?|inr)?\s*([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)\s*(k|thousand|lakh|lac|l)?""")
         val match = regex.find(rawQuery)
         var parsedAmount = 50000.0 // default example
 
         if (match != null) {
             val numStr = match.groupValues[1].replace(",", "")
+            val unit = match.groupValues[2].lowercase(Locale.ROOT)
             val parsed = numStr.toDoubleOrNull()
-            if (parsed != null && parsed > 500) {
-                parsedAmount = if (rawQuery.lowercase().contains("k") && parsed < 1000) {
-                    parsed * 1000.0
-                } else if ((rawQuery.lowercase().contains("lakh") || rawQuery.lowercase().contains("lac")) && parsed < 100) {
-                    parsed * 100000.0
-                } else {
-                    parsed
+            if (parsed != null && parsed > 0) {
+                parsedAmount = when {
+                    (unit == "k" || unit == "thousand") && parsed < 1000 -> parsed * 1000.0
+                    (unit == "lakh" || unit == "lac" || unit == "l") && parsed < 100 -> parsed * 100000.0
+                    parsed >= 500 -> parsed
+                    else -> parsedAmount
                 }
             }
         }
@@ -114,14 +138,14 @@ In a daily-reducing loan, making this prepayment **as early in the month as poss
 ### 📐 Your SBI Daily-Reducing Interest Formula
 
 Under the banking daily-reducing balance method:
-$$\text{Daily Interest} = \frac{\text{Opening Principal} \times \text{Annual Rate}}{365 \times 100}$$
+**Daily Interest = (Opening Principal × Annual Rate) ÷ (365 × 100)**
 
 #### 🔍 Step-by-Step Proof Using Your Live Account Data:
 1. **Current Outstanding Principal:** **₹${formatCurrency(context.currentOutstandingPrincipal)}**
 2. **Contracted Annual Interest Rate:** **${context.annualRatePercent}% p.a.**
-3. **Daily Effective Rate:** ${String.format(Locale.US, "%.6f", context.dailyRatePercent)}% per day ($context.annualRatePercent% ÷ 365)
+3. **Daily Effective Rate:** ${String.format(Locale.US, "%.6f", context.dailyRatePercent)}% per day (${context.annualRatePercent}% ÷ 365)
 4. **Today's Accrual Calculation:**
-   $$\frac{₹${String.format(Locale.US, "%.2f", context.currentOutstandingPrincipal)} \times ${context.annualRatePercent}}{36500} = \mathbf{₹${String.format(Locale.US, "%.2f", dailyAccrual)}}/\text{day}$$
+   `₹${String.format(Locale.US, "%.2f", context.currentOutstandingPrincipal)} × ${context.annualRatePercent}% ÷ 365` = **₹${String.format(Locale.US, "%.2f", dailyAccrual)}/day**
 
 #### 📅 Monthly Breakdown:
 - **30-Day Month (e.g. Sep, Nov, Apr):** $30 \times ₹${String.format(Locale.US, "%.2f", dailyAccrual)} = **₹${formatCurrency(thirtyDayAccrual)}**
@@ -203,7 +227,7 @@ Under the **Daily-Reducing Balance** method, timing is critical!
 
 #### 💰 Financial Impact:
 - Daily interest difference on ₹${formatCurrency(context.monthlyEmi)} for 20 days:
-  $$\approx 20 \times \left(\frac{₹${formatCurrency(context.monthlyEmi)} \times ${context.annualRatePercent}\%}{365}\right) = \mathbf{₹${String.format(Locale.US, "%.2f", (20 * (context.monthlyEmi * (context.annualRatePercent / 100.0) / 365.0)))}\text{ saved per month}}$$
+  `20 × (₹${formatCurrency(context.monthlyEmi)} × ${context.annualRatePercent}% ÷ 365)` = **₹${String.format(Locale.US, "%.2f", (20 * (context.monthlyEmi * (context.annualRatePercent / 100.0) / 365.0)))} saved per month**
 - Over a year, paying on the 1st-5th rather than the 25th saves over **₹${String.format(Locale.US, "%.2f", 12 * (20 * (context.monthlyEmi * (context.annualRatePercent / 100.0) / 365.0)))}** purely through timing!
 
 📌 **Rule of Thumb:**

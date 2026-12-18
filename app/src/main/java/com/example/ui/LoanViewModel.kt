@@ -620,9 +620,9 @@ class LoanViewModel(application: Application) : AndroidViewModel(application) {
 👋 **Hello! I'm your AI Loan Expert & Advisor.**
 
 I have real-time access to your live loan account:
-• **Current Balance:** ₹10,24,582 at **7.6% p.a.** (7.35% before 15 Oct 2026)
+• **Current Balance:** ₹10,10,379 at **8.1% p.a.** (7.35% <15 Oct, 7.6% 15 Oct–14 Dec)
 • **Scheduled Monthly EMI:** ₹21,500 due on the 10th
-• **Debt-Free Target:** ~4 yrs 11 mos remaining
+• **Debt-Free Target:** ~4 yr 9 mo remaining (Sep 2031)
 
 Ask me any doubt, for example:
 1. 💡 **Prepayment Impact:** What happens if you pay ₹50,000 next month?
@@ -645,10 +645,14 @@ Ask me any doubt, for example:
     val customApiKey: StateFlow<String?> = _customApiKey.asStateFlow()
 
     fun buildLiveLoanContext(): LoanLiveContext {
-        val summary = dashboardSummary.value
-        val settings = loanSettings.value
-        val forecast = thisMonthForecast.value
         val txs = transactions.value
+        val settings = loanSettings.value
+        val summary = if (txs.isNotEmpty()) computeDashboardSummary(txs, settings) else dashboardSummary.value
+        val forecast = if (txs.isNotEmpty()) {
+            calculateCyclePair(txs, settings.annualRatePercent, settings, "AUTO").first
+        } else {
+            thisMonthForecast.value
+        }
 
         val annualRate = settings.annualRatePercent
         val dailyRatePercent = annualRate / 365.0

@@ -132,6 +132,20 @@ class ExampleRobolectricTest {
         )
         org.junit.Assert.assertTrue(timingResp.contains("Payment Timing"))
         org.junit.Assert.assertTrue(timingResp.contains("5th vs the 25th"))
+
+        // 4. "1 lakh" prepayment parsing & December interest query
+        val oneLakhResp = com.example.data.LocalLoanExpertEngine.generateExpertResponse(
+            "If I pay 1 lakh extra",
+            context
+        )
+        org.junit.Assert.assertTrue(oneLakhResp.contains("1,00,000"))
+
+        val decResp = com.example.data.LocalLoanExpertEngine.generateExpertResponse(
+            "What is my December interest?",
+            context
+        )
+        org.junit.Assert.assertTrue(decResp.contains("This Month Interest"))
+        org.junit.Assert.assertTrue(decResp.contains(context.annualRatePercent.toString()))
     }
 
     @Test

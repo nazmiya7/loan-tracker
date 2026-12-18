@@ -21,7 +21,7 @@ data class AiAdvisorResult(
 
 object AiAdvisorService {
     private const val TAG = "AiAdvisorService"
-    private const val MODEL_NAME = "gemini-1.5-flash"
+    private const val MODEL_NAME = "gemini-2.5-flash"
     private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL_NAME:generateContent"
 
     private val client by lazy {
@@ -86,7 +86,7 @@ object AiAdvisorService {
                             return@withContext AiAdvisorResult(
                                 text = text,
                                 isFromGemini = true,
-                                note = "Live Gemini 3.5 Flash Response"
+                                note = "Live Gemini Flash Response"
                             )
                         }
                     }
